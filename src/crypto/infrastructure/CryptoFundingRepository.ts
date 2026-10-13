@@ -6,6 +6,7 @@ import type {
   StoredCryptoProviderEvent,
 } from '../domain/CryptoProviderEvent.js'
 import type { CryptoReconciliationType } from '../domain/CryptoReconciliation.js'
+import type { CryptoFundingEconomicProcessingMode } from '../domain/FundingValuationWorkflow.js'
 
 export interface CreateCryptoFundingIntentInput {
   id: string
@@ -16,6 +17,7 @@ export interface CreateCryptoFundingIntentInput {
   provider: string
   idempotencyKey: string
   requestHash: string
+  economicProcessingMode: CryptoFundingEconomicProcessingMode
   eligibilityDecisionId: string
   eligibilityPolicyVersion: string
   eligibilityEvaluatedAt: Date

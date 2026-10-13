@@ -9,6 +9,7 @@ import type {
   NormalizedCryptoProviderEvent,
   StoredCryptoProviderEvent,
 } from '../domain/CryptoProviderEvent.js'
+import type { CryptoFundingEconomicProcessingMode } from '../domain/FundingValuationWorkflow.js'
 import type {
   CreateCryptoFundingIntentInput,
   CryptoFundingRepository,
@@ -25,6 +26,7 @@ interface IntentRow extends QueryResultRow {
   provider: string
   idempotency_key: string
   request_hash: string
+  economic_processing_mode: CryptoFundingEconomicProcessingMode
   eligibility_decision_id: string | null
   eligibility_policy_version: string | null
   eligibility_evaluated_at: Date | null
@@ -63,7 +65,7 @@ interface EventRow extends QueryResultRow {
 }
 
 const INTENT_COLUMNS = `id, player_id, asset, requested_amount, status, provider,
-  idempotency_key, request_hash, eligibility_decision_id, eligibility_policy_version,
+  idempotency_key, request_hash, economic_processing_mode, eligibility_decision_id, eligibility_policy_version,
   eligibility_evaluated_at, provider_reference, payment_url, expires_at,
   confirmed_at, failed_at, last_provider_event_at, version, created_at, updated_at`
 
@@ -83,6 +85,7 @@ function mapIntent(row: IntentRow): CryptoFundingIntent {
     provider: row.provider,
     idempotencyKey: row.idempotency_key,
     requestHash: row.request_hash,
+    economicProcessingMode: row.economic_processing_mode,
     eligibilityDecisionId: row.eligibility_decision_id,
     eligibilityPolicyVersion: row.eligibility_policy_version,
     eligibilityEvaluatedAt: row.eligibility_evaluated_at,
@@ -136,20 +139,21 @@ export class PostgresCryptoFundingRepository implements CryptoFundingRepository 
       `WITH created AS (
          INSERT INTO crypto_funding_intents
            (id, player_id, asset, requested_amount, status, provider,
-            idempotency_key, request_hash, eligibility_decision_id,
+            idempotency_key, request_hash, economic_processing_mode, eligibility_decision_id,
             eligibility_policy_version, eligibility_evaluated_at, expires_at, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, 'provider_pending', $5, $6, $7, $8, $9, $10, $11, $12, $12)
+         VALUES ($1, $2, $3, $4, 'provider_pending', $5, $6, $7, $8, $9, $10, $11, $12, $13, $13)
          ON CONFLICT (player_id, idempotency_key) DO NOTHING
          RETURNING id
        ), session AS (
          INSERT INTO crypto_funding_provider_sessions
            (id, funding_intent_id, provider, provider_idempotency_key, status, created_at, updated_at)
-         SELECT $13, id, $5, id, 'creating', $12, $12 FROM created
+         SELECT $14, id, $5, id, 'creating', $13, $13 FROM created
        )
        SELECT ${INTENT_COLUMNS} FROM crypto_funding_intents
        WHERE id IN (SELECT id FROM created)`,
       [input.id, input.playerId, input.asset, input.requestedAmount, input.provider,
-        input.idempotencyKey, input.requestHash, input.eligibilityDecisionId,
+        input.idempotencyKey, input.requestHash, input.economicProcessingMode,
+        input.eligibilityDecisionId,
         input.eligibilityPolicyVersion, input.eligibilityEvaluatedAt, input.expiresAt,
         input.createdAt, input.providerSessionId],
     )

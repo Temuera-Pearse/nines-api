@@ -31,6 +31,13 @@ describe('service message authentication and canonical contract hashing', () => 
       signature: headers['x-nines-signature'], secret }
     expect(verifyHmacSignature({ ...common, path: '/internal/v1/funding-attestations' })).toBe(true)
     expect(verifyHmacSignature({ ...common, path: '/internal/v1/evidence' })).toBe(false)
+    expect(verifyHmacSignature({ ...common, method: 'PUT', path: '/internal/v1/funding-attestations' })).toBe(false)
+    expect(verifyHmacSignature({ ...common, environment: 'production',
+      path: '/internal/v1/funding-attestations' })).toBe(false)
     expect(verifyHmacSignature({ ...common, path: '/internal/v1/funding-attestations', keyId: 'other' })).toBe(false)
+    expect(verifyHmacSignature({ ...common, path: '/internal/v1/funding-attestations',
+      secret: 'different-relationship-secret-at-least-32' })).toBe(false)
+    expect(verifyHmacSignature({ ...common, path: '/internal/v1/funding-attestations',
+      signature: 'not-hex' })).toBe(false)
   })
 })

@@ -1,5 +1,12 @@
 import { z } from 'zod'
 import { compareCryptoAmounts, normalizeCryptoAsset, parseCryptoAmount } from '../crypto/domain/CryptoAmount.js'
+import { formatExactDecimal, parseValuationRate } from '../valuation/domain/ExactDecimal.js'
+import { normalizeValuationUnit } from '../valuation/domain/ValuationRateObservation.js'
+import {
+  LEGACY_FUNDING_PROCESSING_MODE,
+  NZD_VALUATION_FUNDING_PROCESSING_MODE,
+  type CryptoFundingEconomicProcessingMode,
+} from '../crypto/domain/FundingValuationWorkflow.js'
 
 const nodeEnvironmentSchema = z.enum(['development', 'test', 'production'])
 
@@ -24,13 +31,24 @@ export interface ParsedEnvironment {
   cryptoFundingIntentTtlMinutes: number
   cryptoProviderMaxFutureSkewSeconds: number
   cryptoFakeWebhookSecret: string | null
+  cryptoFundingEconomicProcessingMode: CryptoFundingEconomicProcessingMode
+  valuationProvider: 'fake' | null
+  valuationMaxRateAgeSeconds: number
+  fundingValuationRoute: Array<{ baseAsset: string; quoteCurrency: string }>
+  valuationFakeRates: Array<{ baseAsset: string; quoteCurrency: string; rateDecimal: string }>
   fundingAttestationDeliveryEnabled: boolean
   financialServiceBaseUrl: string | null
   securityEvidenceDeliveryEnabled: boolean
   securityServiceBaseUrl: string | null
-  serviceAuthHmacSecret: string | null
-  serviceAuthKeyId: string
+  financialAuthHmacSecret: string | null
+  financialAuthKeyId: string | null
+  securityAuthHmacSecret: string | null
+  securityAuthKeyId: string | null
   serviceDeliveryPollIntervalMs: number
+  playerGameplayEnabled: boolean
+  backendServiceBaseUrl: string | null
+  backendAuthHmacSecret: string | null
+  backendAuthKeyId: string | null
 }
 
 export interface ParseEnvironmentOptions {
@@ -148,6 +166,60 @@ function parseCryptoAmountRange(value: string | undefined, fallback: string, nam
   catch { throw new Error(`${name} must be a positive decimal string`) }
 }
 
+function parseFakeValuationRates(value: string | undefined): Array<{
+  baseAsset: string
+  quoteCurrency: string
+  rateDecimal: string
+}> {
+  if (!value?.trim()) return []
+  const pairs = new Set<string>()
+  return value.split(',').map((entry) => {
+    const [rawPair, rawRate, extra] = entry.trim().split('=')
+    const [rawBase, rawQuote, pairExtra] = (rawPair ?? '').split('/')
+    if (!rawBase || !rawQuote || !rawRate || extra !== undefined || pairExtra !== undefined) {
+      throw new Error('VALUATION_FAKE_RATES must use BASE/QUOTE=RATE entries')
+    }
+    const baseAsset = normalizeValuationUnit(rawBase, 'Valuation base asset')
+    const quoteCurrency = normalizeValuationUnit(rawQuote, 'Valuation quote currency')
+    const key = `${baseAsset}/${quoteCurrency}`
+    if (pairs.has(key)) throw new Error('VALUATION_FAKE_RATES must contain unique pairs')
+    pairs.add(key)
+    let rateDecimal: string
+    try { rateDecimal = formatExactDecimal(parseValuationRate(rawRate)) }
+    catch { throw new Error('VALUATION_FAKE_RATES rates must be positive bounded decimal strings') }
+    return { baseAsset, quoteCurrency, rateDecimal }
+  })
+}
+
+function parseFundingValuationRoute(value: string | undefined): Array<{
+  baseAsset: string
+  quoteCurrency: string
+}> {
+  const entries = (value ?? 'USDC/NZD').split(',').map((item) => item.trim()).filter(Boolean)
+  if (entries.length < 1 || entries.length > 8) {
+    throw new Error('FUNDING_VALUATION_ROUTE must contain between one and eight pairs')
+  }
+  const route = entries.map((entry) => {
+    const [rawBase, rawQuote, extra] = entry.split('/')
+    if (!rawBase || !rawQuote || extra !== undefined) {
+      throw new Error('FUNDING_VALUATION_ROUTE must use BASE/QUOTE entries')
+    }
+    const baseAsset = normalizeValuationUnit(rawBase, 'Funding valuation route base asset')
+    const quoteCurrency = normalizeValuationUnit(rawQuote, 'Funding valuation route quote currency')
+    if (baseAsset === quoteCurrency) throw new Error('FUNDING_VALUATION_ROUTE pairs must change currency')
+    return { baseAsset, quoteCurrency }
+  })
+  for (let position = 1; position < route.length; position += 1) {
+    if (route[position - 1]!.quoteCurrency !== route[position]!.baseAsset) {
+      throw new Error('FUNDING_VALUATION_ROUTE must be contiguous')
+    }
+  }
+  if (route.at(-1)?.quoteCurrency !== 'NZD') {
+    throw new Error('FUNDING_VALUATION_ROUTE must terminate in NZD')
+  }
+  return route
+}
+
 function parsePublicApiBaseUrl(
   value: string | undefined,
   nodeEnvironment: ParsedEnvironment['nodeEnvironment'],
@@ -193,6 +265,36 @@ function parseServiceBaseUrl(value: string | undefined, name: string,
   return url.origin
 }
 
+interface OutboundServiceCredential {
+  secret: string | null
+  keyId: string | null
+}
+
+function parseOutboundServiceCredential(source: NodeJS.ProcessEnv,
+  nodeEnvironment: ParsedEnvironment['nodeEnvironment'], enabled: boolean,
+  secretName: 'FINANCIAL_AUTH_HMAC_SECRET' | 'SECURITY_AUTH_HMAC_SECRET' | 'NINES_BACKEND_AUTH_HMAC_SECRET',
+  keyIdName: 'FINANCIAL_AUTH_KEY_ID' | 'SECURITY_AUTH_KEY_ID' | 'NINES_BACKEND_AUTH_KEY_ID'): OutboundServiceCredential {
+  const explicitSecret = source[secretName]?.trim() || null
+  const explicitKeyId = source[keyIdName]?.trim() || null
+  const legacySecret = source.SERVICE_AUTH_HMAC_SECRET?.trim() || null
+  const legacyKeyId = source.SERVICE_AUTH_KEY_ID?.trim() || 'development-hmac-v1'
+  if (explicitSecret !== null && explicitSecret.length < 32) {
+    throw new Error(`${secretName} must contain at least 32 characters`)
+  }
+  if (nodeEnvironment !== 'production' && legacySecret !== null && legacySecret.length < 32) {
+    throw new Error('SERVICE_AUTH_HMAC_SECRET must contain at least 32 characters')
+  }
+  if ((explicitSecret === null) !== (explicitKeyId === null)) {
+    throw new Error(`${secretName} and ${keyIdName} must be configured together`)
+  }
+  const secret = explicitSecret ?? (nodeEnvironment === 'production' ? null : legacySecret)
+  const keyId = explicitKeyId ?? (nodeEnvironment === 'production' || !legacySecret ? null : legacyKeyId)
+  if (enabled && (!secret || !keyId)) {
+    throw new Error(`${secretName} and ${keyIdName} are required when the integration is enabled`)
+  }
+  return { secret, keyId }
+}
+
 export function parseEnvironment(
   source: NodeJS.ProcessEnv,
   options: ParseEnvironmentOptions = {},
@@ -222,6 +324,14 @@ export function parseEnvironment(
   const cryptoFakeWebhookSecret = source.CRYPTO_FAKE_WEBHOOK_SECRET?.trim() || null
   if (cryptoFundingEnabled && (!cryptoFakeWebhookSecret || cryptoFakeWebhookSecret.length < 16)) throw new Error('CRYPTO_FAKE_WEBHOOK_SECRET must contain at least 16 characters when crypto funding is enabled')
   const cryptoSupportedAssets = parseCryptoAssets(source.CRYPTO_SUPPORTED_ASSETS)
+  const economicProcessingModeValue = source.CRYPTO_FUNDING_ECONOMIC_PROCESSING_MODE?.trim() ||
+    LEGACY_FUNDING_PROCESSING_MODE
+  if (economicProcessingModeValue !== LEGACY_FUNDING_PROCESSING_MODE &&
+      economicProcessingModeValue !== NZD_VALUATION_FUNDING_PROCESSING_MODE) {
+    throw new Error('CRYPTO_FUNDING_ECONOMIC_PROCESSING_MODE must select a supported mode')
+  }
+  const cryptoFundingEconomicProcessingMode: CryptoFundingEconomicProcessingMode =
+    economicProcessingModeValue
   const cryptoFundingMinimumAmount = parseCryptoAmountRange(source.CRYPTO_FUNDING_MIN_AMOUNT, '1', 'CRYPTO_FUNDING_MIN_AMOUNT')
   const cryptoFundingMaximumAmount = parseCryptoAmountRange(source.CRYPTO_FUNDING_MAX_AMOUNT, '100000', 'CRYPTO_FUNDING_MAX_AMOUNT')
   if (compareCryptoAmounts(parseCryptoAmount(cryptoFundingMinimumAmount, 30), parseCryptoAmount(cryptoFundingMaximumAmount, 30)) > 0) throw new Error('CRYPTO_FUNDING_MIN_AMOUNT must not exceed CRYPTO_FUNDING_MAX_AMOUNT')
@@ -233,29 +343,64 @@ export function parseEnvironment(
       throw new Error(`Crypto funding amount range exceeds configured precision for ${asset}`)
     }
   }
+  const valuationProviderValue = source.VALUATION_PROVIDER?.trim() ||
+    (nodeEnvironment === 'production' ? null : 'fake')
+  if (valuationProviderValue !== null && valuationProviderValue !== 'fake') {
+    throw new Error('VALUATION_PROVIDER must be fake when configured')
+  }
+  if (nodeEnvironment === 'production' && valuationProviderValue === 'fake') {
+    throw new Error('The fake valuation provider cannot be configured in production')
+  }
+  if (nodeEnvironment === 'production' && source.VALUATION_FAKE_RATES?.trim()) {
+    throw new Error('VALUATION_FAKE_RATES is development/test only')
+  }
+  const valuationFakeRates = parseFakeValuationRates(source.VALUATION_FAKE_RATES)
+  const fundingValuationRoute = parseFundingValuationRoute(source.FUNDING_VALUATION_ROUTE)
+  if (cryptoFundingEconomicProcessingMode === NZD_VALUATION_FUNDING_PROCESSING_MODE) {
+    if (!cryptoFundingEnabled) {
+      throw new Error('Valuation-governed funding requires CRYPTO_FUNDING_ENABLED=true')
+    }
+    if (!valuationProviderValue) {
+      throw new Error('Valuation-governed funding requires VALUATION_PROVIDER')
+    }
+    if (cryptoSupportedAssets.length !== 1 ||
+        cryptoSupportedAssets[0]!.asset !== fundingValuationRoute[0]!.baseAsset) {
+      throw new Error('Valuation-governed funding requires one supported asset matching FUNDING_VALUATION_ROUTE')
+    }
+  }
   const fundingAttestationDeliveryEnabled = parseBoolean(
     source.FINANCIAL_FUNDING_ATTESTATION_DELIVERY_ENABLED,
     'FINANCIAL_FUNDING_ATTESTATION_DELIVERY_ENABLED')
+  const playerGameplayEnabled = parseBoolean(
+    source.PLAYER_GAMEPLAY_ENABLED, 'PLAYER_GAMEPLAY_ENABLED')
   const securityEvidenceDeliveryEnabled = parseBoolean(
     source.SECURITY_EVIDENCE_DELIVERY_ENABLED, 'SECURITY_EVIDENCE_DELIVERY_ENABLED')
   const financialServiceBaseUrl = parseServiceBaseUrl(source.FINANCIAL_SERVICE_BASE_URL,
     'FINANCIAL_SERVICE_BASE_URL', nodeEnvironment)
+  const backendServiceBaseUrl = parseServiceBaseUrl(source.NINES_BACKEND_SERVICE_BASE_URL,
+    'NINES_BACKEND_SERVICE_BASE_URL', nodeEnvironment)
   const securityServiceBaseUrl = parseServiceBaseUrl(source.SECURITY_SERVICE_BASE_URL,
     'SECURITY_SERVICE_BASE_URL', nodeEnvironment)
-  if (fundingAttestationDeliveryEnabled && !financialServiceBaseUrl) {
-    throw new Error('FINANCIAL_SERVICE_BASE_URL is required when funding attestation delivery is enabled')
+  if ((fundingAttestationDeliveryEnabled || playerGameplayEnabled) && !financialServiceBaseUrl) {
+    throw new Error('FINANCIAL_SERVICE_BASE_URL is required when Financial integration is enabled')
+  }
+  if (playerGameplayEnabled && !backendServiceBaseUrl) {
+    throw new Error('NINES_BACKEND_SERVICE_BASE_URL is required when player gameplay is enabled')
   }
   if (securityEvidenceDeliveryEnabled && !securityServiceBaseUrl) {
     throw new Error('SECURITY_SERVICE_BASE_URL is required when security evidence delivery is enabled')
   }
-  const serviceAuthHmacSecret = source.SERVICE_AUTH_HMAC_SECRET?.trim() || null
-  if ((fundingAttestationDeliveryEnabled || securityEvidenceDeliveryEnabled) &&
-      (!serviceAuthHmacSecret || serviceAuthHmacSecret.length < 32)) {
-    throw new Error('SERVICE_AUTH_HMAC_SECRET must contain at least 32 characters when service delivery is enabled')
-  }
-  if (nodeEnvironment === 'production' &&
-      (fundingAttestationDeliveryEnabled || securityEvidenceDeliveryEnabled)) {
-    throw new Error('Production service delivery requires a production authenticator; HMAC delivery is development/test only')
+  const financialCredential = parseOutboundServiceCredential(source, nodeEnvironment,
+    fundingAttestationDeliveryEnabled || playerGameplayEnabled,
+    'FINANCIAL_AUTH_HMAC_SECRET', 'FINANCIAL_AUTH_KEY_ID')
+  const backendCredential = parseOutboundServiceCredential(source, nodeEnvironment,
+    playerGameplayEnabled, 'NINES_BACKEND_AUTH_HMAC_SECRET', 'NINES_BACKEND_AUTH_KEY_ID')
+  const securityCredential = parseOutboundServiceCredential(source, nodeEnvironment,
+    securityEvidenceDeliveryEnabled, 'SECURITY_AUTH_HMAC_SECRET', 'SECURITY_AUTH_KEY_ID')
+  if (nodeEnvironment === 'production' && fundingAttestationDeliveryEnabled &&
+      securityEvidenceDeliveryEnabled &&
+      financialCredential.secret === securityCredential.secret) {
+    throw new Error('Financial and Security integrations must use different HMAC secrets')
   }
 
   return {
@@ -298,13 +443,25 @@ export function parseEnvironment(
     cryptoFundingIntentTtlMinutes: parsePositiveInteger(source.CRYPTO_FUNDING_INTENT_TTL_MINUTES, 60, 'CRYPTO_FUNDING_INTENT_TTL_MINUTES'),
     cryptoProviderMaxFutureSkewSeconds: parsePositiveInteger(source.CRYPTO_PROVIDER_MAX_FUTURE_SKEW_SECONDS, 300, 'CRYPTO_PROVIDER_MAX_FUTURE_SKEW_SECONDS'),
     cryptoFakeWebhookSecret,
+    cryptoFundingEconomicProcessingMode,
+    valuationProvider: valuationProviderValue,
+    valuationMaxRateAgeSeconds: parsePositiveInteger(source.VALUATION_MAX_RATE_AGE_SECONDS,
+      3600, 'VALUATION_MAX_RATE_AGE_SECONDS'),
+    valuationFakeRates,
+    fundingValuationRoute,
     fundingAttestationDeliveryEnabled,
     financialServiceBaseUrl,
     securityEvidenceDeliveryEnabled,
     securityServiceBaseUrl,
-    serviceAuthHmacSecret,
-    serviceAuthKeyId: source.SERVICE_AUTH_KEY_ID?.trim() || 'development-hmac-v1',
+    financialAuthHmacSecret: financialCredential.secret,
+    financialAuthKeyId: financialCredential.keyId,
+    securityAuthHmacSecret: securityCredential.secret,
+    securityAuthKeyId: securityCredential.keyId,
     serviceDeliveryPollIntervalMs: parsePositiveInteger(source.SERVICE_DELIVERY_POLL_INTERVAL_MS,
       1000, 'SERVICE_DELIVERY_POLL_INTERVAL_MS'),
+    playerGameplayEnabled,
+    backendServiceBaseUrl,
+    backendAuthHmacSecret: backendCredential.secret,
+    backendAuthKeyId: backendCredential.keyId,
   }
 }

@@ -5,8 +5,10 @@ import { AppError } from '../../shared/http/AppError.js'
 import { requireRequestContext } from '../../shared/http/requestContext.js'
 import { createKycRouter, type KycRouteDependencies } from './kycRoutes.js'
 import { createCryptoFundingRouter, type CryptoFundingRouteDependencies } from './cryptoFundingRoutes.js'
+import { createGameplayRouter, type GameplayRouteDependencies } from './gameplayRoutes.js'
 
-export interface MeRouteDependencies extends KycRouteDependencies, CryptoFundingRouteDependencies {
+export interface MeRouteDependencies extends KycRouteDependencies, CryptoFundingRouteDependencies,
+  GameplayRouteDependencies {
   requireIdentity: RequestHandler
   getCurrentPlayer: GetCurrentPlayerService
 }
@@ -40,5 +42,6 @@ export function createV1Router(dependencies: MeRouteDependencies): Router {
   router.get('/me', dependencies.requireIdentity, createMeHandler(dependencies.getCurrentPlayer))
   router.use(createKycRouter(dependencies))
   router.use(createCryptoFundingRouter(dependencies))
+  router.use(createGameplayRouter(dependencies))
   return router
 }

@@ -11,6 +11,12 @@ import { toCryptoFundingPublicResult, type CryptoFundingActorContext, type Crypt
 import type { CryptoFundingRepository } from '../infrastructure/CryptoFundingRepository.js'
 import { CryptoProviderCreationError, type CryptoFundingProvider } from '../providers/CryptoFundingProvider.js'
 import type { TransitionCryptoFundingService } from './TransitionCryptoFundingService.js'
+import {
+  LEGACY_FUNDING_PROCESSING_MODE,
+  NZD_VALUATION_FUNDING_PROCESSING_MODE,
+  type CryptoFundingEconomicProcessingMode,
+  type FundingValuationProfileSnapshot,
+} from '../domain/FundingValuationWorkflow.js'
 
 export interface CryptoAssetPolicy {
   asset: string
@@ -60,6 +66,8 @@ export class CreateCryptoFundingIntentService {
     private readonly assetPolicies: readonly CryptoAssetPolicy[],
     private readonly intentTtlMs: number,
     private readonly clock: () => Date = () => new Date(),
+    private readonly economicProcessingMode: CryptoFundingEconomicProcessingMode = LEGACY_FUNDING_PROCESSING_MODE,
+    private readonly fundingValuationProfile: FundingValuationProfileSnapshot | null = null,
   ) {}
 
   async execute(input: CreateCryptoFundingIntentInput, actor: CryptoFundingActorContext): Promise<CryptoFundingPublicResult> {
@@ -80,6 +88,12 @@ export class CreateCryptoFundingIntentService {
     catch { throw new AppError({ status: 400, code: 'CRYPTO_ASSET_UNSUPPORTED', message: 'Crypto asset is unsupported' }) }
     const policy = this.assetPolicies.find((candidate) => candidate.asset === asset)
     if (!policy) throw new AppError({ status: 400, code: 'CRYPTO_ASSET_UNSUPPORTED', message: 'Crypto asset is unsupported' })
+    if (this.economicProcessingMode === NZD_VALUATION_FUNDING_PROCESSING_MODE &&
+        this.fundingValuationProfile?.route[0]?.baseAsset !== asset) {
+      throw new AppError({ status: 503, code: 'CRYPTO_VALUATION_PROFILE_UNAVAILABLE',
+        message: 'Crypto funding valuation profile does not support the requested asset',
+        publicMessage: 'Crypto funding is currently unavailable' })
+    }
     let parsed
     try { parsed = parseCryptoAmount(input.amount, policy.decimals) }
     catch { throw new AppError({ status: 400, code: 'CRYPTO_AMOUNT_INVALID', message: 'Crypto amount is invalid' }) }
@@ -150,7 +164,8 @@ export class CreateCryptoFundingIntentService {
       const intent = await this.repository.createIntent({
         id: randomUUID(), providerSessionId: randomUUID(), playerId, asset,
         requestedAmount: amount, provider: this.provider!.providerName, idempotencyKey: key,
-        requestHash: hash, eligibilityDecisionId: decision.decisionId,
+        requestHash: hash, economicProcessingMode: this.economicProcessingMode,
+        eligibilityDecisionId: decision.decisionId,
         eligibilityPolicyVersion: decision.policyVersion,
         eligibilityEvaluatedAt: decision.evaluatedAt,
         expiresAt: new Date(now.getTime() + this.intentTtlMs), createdAt: now,

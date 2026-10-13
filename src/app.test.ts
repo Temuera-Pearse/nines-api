@@ -89,3 +89,75 @@ describe('development-only mock hosted KYC page', () => {
     expect(isMockHostedKycEnabled(production)).toBe(false)
   })
 })
+
+describe('service delivery authentication configuration', () => {
+  const productionBase = { ...baseEnvironment, NODE_ENV: 'production',
+    PUBLIC_API_BASE_URL: 'https://api.example' }
+
+  it('accepts isolated production HMAC credentials for both outbound relationships', () => {
+    const config = loadConfig({ ...productionBase,
+      FINANCIAL_FUNDING_ATTESTATION_DELIVERY_ENABLED: 'true',
+      FINANCIAL_SERVICE_BASE_URL: 'https://financial.example',
+      FINANCIAL_AUTH_HMAC_SECRET: 'f'.repeat(32), FINANCIAL_AUTH_KEY_ID: 'api-financial-v1',
+      SECURITY_EVIDENCE_DELIVERY_ENABLED: 'true',
+      SECURITY_SERVICE_BASE_URL: 'https://security.example',
+      SECURITY_AUTH_HMAC_SECRET: 's'.repeat(32), SECURITY_AUTH_KEY_ID: 'api-security-v1' },
+    { requireDatabase: false })
+    expect(config.serviceDelivery).toMatchObject({
+      financialHmacSecret: 'f'.repeat(32), financialKeyId: 'api-financial-v1',
+      securityHmacSecret: 's'.repeat(32), securityKeyId: 'api-security-v1' })
+    expect(() => loadConfig({ ...productionBase,
+      FINANCIAL_FUNDING_ATTESTATION_DELIVERY_ENABLED: 'true',
+      FINANCIAL_SERVICE_BASE_URL: 'https://financial.example',
+      FINANCIAL_AUTH_HMAC_SECRET: 'x'.repeat(32), FINANCIAL_AUTH_KEY_ID: 'api-financial-v1',
+      SECURITY_EVIDENCE_DELIVERY_ENABLED: 'true',
+      SECURITY_SERVICE_BASE_URL: 'https://security.example',
+      SECURITY_AUTH_HMAC_SECRET: 'x'.repeat(32), SECURITY_AUTH_KEY_ID: 'api-security-v1' },
+    { requireDatabase: false })).toThrow('different HMAC secrets')
+  })
+
+  it('fails closed for missing production relationship credentials and ignores the legacy shared secret', () => {
+    const enabled = { ...productionBase,
+      FINANCIAL_FUNDING_ATTESTATION_DELIVERY_ENABLED: 'true',
+      FINANCIAL_SERVICE_BASE_URL: 'https://financial.example' }
+    expect(() => loadConfig({ ...enabled, FINANCIAL_AUTH_KEY_ID: 'missing-secret' },
+      { requireDatabase: false })).toThrow('configured together')
+    expect(() => loadConfig({ ...enabled, FINANCIAL_AUTH_HMAC_SECRET: 'f'.repeat(32) },
+      { requireDatabase: false })).toThrow('configured together')
+    expect(() => loadConfig({ ...enabled, SERVICE_AUTH_HMAC_SECRET: 'x'.repeat(32),
+      SERVICE_AUTH_KEY_ID: 'legacy-universal' }, { requireDatabase: false }))
+      .toThrow('FINANCIAL_AUTH_HMAC_SECRET')
+    const securityEnabled = { ...productionBase, SECURITY_EVIDENCE_DELIVERY_ENABLED: 'true',
+      SECURITY_SERVICE_BASE_URL: 'https://security.example' }
+    expect(() => loadConfig({ ...securityEnabled, SECURITY_AUTH_KEY_ID: 'missing-secret' },
+      { requireDatabase: false })).toThrow('configured together')
+    expect(() => loadConfig({ ...securityEnabled, SECURITY_AUTH_HMAC_SECRET: 's'.repeat(32) },
+      { requireDatabase: false })).toThrow('configured together')
+    expect(() => loadConfig({ ...securityEnabled, SERVICE_AUTH_HMAC_SECRET: 'x'.repeat(32),
+      SERVICE_AUTH_KEY_ID: 'legacy-universal' }, { requireDatabase: false }))
+      .toThrow('SECURITY_AUTH_HMAC_SECRET')
+  })
+
+  it('requires HTTPS production receiver origins for both relationships', () => {
+    expect(() => loadConfig({ ...productionBase,
+      FINANCIAL_FUNDING_ATTESTATION_DELIVERY_ENABLED: 'true',
+      FINANCIAL_SERVICE_BASE_URL: 'http://financial.example',
+      FINANCIAL_AUTH_HMAC_SECRET: 'f'.repeat(32), FINANCIAL_AUTH_KEY_ID: 'api-financial-v1' },
+    { requireDatabase: false })).toThrow('FINANCIAL_SERVICE_BASE_URL must use HTTPS')
+    expect(() => loadConfig({ ...productionBase,
+      SECURITY_EVIDENCE_DELIVERY_ENABLED: 'true',
+      SECURITY_SERVICE_BASE_URL: 'http://security.example',
+      SECURITY_AUTH_HMAC_SECRET: 's'.repeat(32), SECURITY_AUTH_KEY_ID: 'api-security-v1' },
+    { requireDatabase: false })).toThrow('SECURITY_SERVICE_BASE_URL must use HTTPS')
+  })
+
+  it('keeps the legacy shared credential as development-only compatibility', () => {
+    const config = loadConfig({ ...baseEnvironment, NODE_ENV: 'development',
+      FINANCIAL_FUNDING_ATTESTATION_DELIVERY_ENABLED: 'true',
+      FINANCIAL_SERVICE_BASE_URL: 'http://financial.test',
+      SERVICE_AUTH_HMAC_SECRET: 'x'.repeat(32), SERVICE_AUTH_KEY_ID: 'development-v1' },
+    { requireDatabase: false })
+    expect(config.serviceDelivery).toMatchObject({
+      financialHmacSecret: 'x'.repeat(32), financialKeyId: 'development-v1' })
+  })
+})

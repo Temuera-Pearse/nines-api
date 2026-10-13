@@ -8,6 +8,9 @@ import { createKycExpiryWorker } from './kyc/application/KycExpiryWorker.js'
 import { createCryptoFundingExpiryWorker } from './crypto/application/CryptoFundingExpiryWorker.js'
 import { FundingAttestationDeliveryWorker } from './crypto/application/FundingAttestationDeliveryWorker.js'
 import { SecurityEvidenceDeliveryWorker } from './shared/outbox/SecurityEvidenceDeliveryWorker.js'
+import { createFundingValuationWorker } from './valuation/application/FundingValuationWorker.js'
+import { createNinesIssuanceAuthorizationWorker } from './issuance/application/NinesIssuanceAuthorizationWorker.js'
+import { NinesIssuanceDeliveryWorker } from './issuance/application/NinesIssuanceDeliveryWorker.js'
 
 const SHUTDOWN_TIMEOUT_MS = 10_000
 
@@ -26,13 +29,23 @@ async function main(): Promise<void> {
   let server: Server | null = null
   const expiryWorker = createKycExpiryWorker(pool, logger)
   const cryptoExpiryWorker = createCryptoFundingExpiryWorker(pool, logger)
+  const fundingValuationWorker = createFundingValuationWorker(pool, logger, config.environment)
+  const issuanceAuthorizationWorker = createNinesIssuanceAuthorizationWorker(
+    pool, logger, config.environment)
   const fundingDeliveryWorker = config.serviceDelivery.fundingAttestationsEnabled
     ? new FundingAttestationDeliveryWorker(pool, config.serviceDelivery.financialBaseUrl!,
-      config.environment, config.serviceDelivery.hmacSecret!, config.serviceDelivery.keyId,
+      config.environment, config.serviceDelivery.financialHmacSecret!,
+      config.serviceDelivery.financialKeyId!,
+      logger, config.serviceDelivery.pollIntervalMs) : null
+  const issuanceDeliveryWorker = config.serviceDelivery.fundingAttestationsEnabled
+    ? new NinesIssuanceDeliveryWorker(pool, config.serviceDelivery.financialBaseUrl!,
+      config.environment, config.serviceDelivery.financialHmacSecret!,
+      config.serviceDelivery.financialKeyId!,
       logger, config.serviceDelivery.pollIntervalMs) : null
   const securityEvidenceWorker = config.serviceDelivery.securityEvidenceEnabled
     ? new SecurityEvidenceDeliveryWorker(pool, config.serviceDelivery.securityBaseUrl!,
-      config.environment, config.serviceDelivery.hmacSecret!, config.serviceDelivery.keyId,
+      config.environment, config.serviceDelivery.securityHmacSecret!,
+      config.serviceDelivery.securityKeyId!,
       logger, config.serviceDelivery.pollIntervalMs) : null
 
   try {
@@ -46,7 +59,10 @@ async function main(): Promise<void> {
     logger.info({ event: 'service_started', port: config.port, environment: config.environment })
     expiryWorker.start()
     cryptoExpiryWorker.start()
+    fundingValuationWorker.start()
+    issuanceAuthorizationWorker.start()
     fundingDeliveryWorker?.start()
+    issuanceDeliveryWorker?.start()
     securityEvidenceWorker?.start()
 
     let shuttingDown = false
@@ -65,7 +81,10 @@ async function main(): Promise<void> {
             if (server) await closeHttpServer(server)
             await expiryWorker.stop()
             await cryptoExpiryWorker.stop()
+            await fundingValuationWorker.stop()
+            await issuanceAuthorizationWorker.stop()
             await fundingDeliveryWorker?.stop()
+            await issuanceDeliveryWorker?.stop()
             await securityEvidenceWorker?.stop()
             await closeDatabasePool(pool)
           })(),
@@ -84,7 +103,10 @@ async function main(): Promise<void> {
   } catch (error) {
     await expiryWorker.stop().catch(() => undefined)
     await cryptoExpiryWorker.stop().catch(() => undefined)
+    await fundingValuationWorker.stop().catch(() => undefined)
+    await issuanceAuthorizationWorker.stop().catch(() => undefined)
     await fundingDeliveryWorker?.stop().catch(() => undefined)
+    await issuanceDeliveryWorker?.stop().catch(() => undefined)
     await securityEvidenceWorker?.stop().catch(() => undefined)
     await closeDatabasePool(pool).catch(() => undefined)
     throw error

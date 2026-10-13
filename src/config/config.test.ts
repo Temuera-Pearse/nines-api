@@ -32,6 +32,13 @@ describe('runtime configuration', () => {
       intentTtlMinutes: 60,
       providerMaxFutureSkewSeconds: 300,
       fakeWebhookSecret: null,
+      economicProcessingMode: 'legacy_usdc_to_nines_v1',
+    })
+    expect(config.valuation).toEqual({
+      provider: 'fake',
+      maximumRateAgeSeconds: 3600,
+      fundingRoute: [{ baseAsset: 'USDC', quoteCurrency: 'NZD' }],
+      fakeRates: [],
     })
     expect(Object.isFrozen(config)).toBe(true)
     expect(Object.isFrozen(config.auth0)).toBe(true)
@@ -129,5 +136,44 @@ describe('runtime configuration', () => {
       CRYPTO_SUPPORTED_ASSETS: 'USDC:2',
       CRYPTO_FUNDING_MIN_AMOUNT: '0.001',
     })).toThrow(/precision for USDC/)
+  })
+
+  it('validates valuation provider safety, maximum age, and deterministic fake rates', () => {
+    const config = loadConfig({ ...valid, VALUATION_PROVIDER: 'fake',
+      VALUATION_MAX_RATE_AGE_SECONDS: '900',
+      VALUATION_FAKE_RATES: 'USDC/USD=1.00000000,USD/NZD=1.68473829' })
+    expect(config.valuation).toEqual({ provider: 'fake', maximumRateAgeSeconds: 900,
+      fundingRoute: [{ baseAsset: 'USDC', quoteCurrency: 'NZD' }],
+      fakeRates: [
+        { baseAsset: 'USDC', quoteCurrency: 'USD', rateDecimal: '1' },
+        { baseAsset: 'USD', quoteCurrency: 'NZD', rateDecimal: '1.68473829' },
+      ] })
+    expect(() => loadConfig({ ...valid, VALUATION_MAX_RATE_AGE_SECONDS: '0' })).toThrow(/VALUATION_MAX_RATE_AGE_SECONDS/)
+    expect(() => loadConfig({ ...valid, VALUATION_FAKE_RATES: 'USD-NZD:1.2' })).toThrow(/BASE\/QUOTE=RATE/)
+    expect(() => loadConfig({ ...valid, VALUATION_FAKE_RATES: 'USD/NZD=-1' })).toThrow(/positive bounded/)
+    expect(() => loadConfig({ ...valid, NODE_ENV: 'production', VALUATION_PROVIDER: 'fake' }))
+      .toThrow(/fake valuation provider/)
+    expect(() => loadConfig({ ...valid, NODE_ENV: 'production', VALUATION_FAKE_RATES: 'USD/NZD=1.2' }))
+      .toThrow(/development\/test only/)
+  })
+
+  it('requires an explicit, supported snapshot profile for valuation-governed funding', () => {
+    const enabled = { ...valid, CRYPTO_FUNDING_ENABLED: 'true', CRYPTO_PROVIDER: 'fake',
+      CRYPTO_FAKE_WEBHOOK_SECRET: 'development-secret-123',
+      CRYPTO_FUNDING_ECONOMIC_PROCESSING_MODE: 'nzd_valuation_v1' }
+    const config = loadConfig({ ...enabled, FUNDING_VALUATION_ROUTE: 'USDC/USD,USD/NZD',
+      VALUATION_MAX_RATE_AGE_SECONDS: '900' })
+    expect(config.crypto.economicProcessingMode).toBe('nzd_valuation_v1')
+    expect(config.valuation.fundingRoute).toEqual([
+      { baseAsset: 'USDC', quoteCurrency: 'USD' },
+      { baseAsset: 'USD', quoteCurrency: 'NZD' },
+    ])
+    expect(() => loadConfig({ ...enabled, FUNDING_VALUATION_ROUTE: 'USDC/USD,EUR/NZD' }))
+      .toThrow(/contiguous/)
+    expect(() => loadConfig({ ...enabled, CRYPTO_SUPPORTED_ASSETS: 'BTC:8' }))
+      .toThrow(/matching FUNDING_VALUATION_ROUTE/)
+    expect(() => loadConfig({ ...valid,
+      CRYPTO_FUNDING_ECONOMIC_PROCESSING_MODE: 'nzd_valuation_v1' }))
+      .toThrow(/CRYPTO_FUNDING_ENABLED/)
   })
 })

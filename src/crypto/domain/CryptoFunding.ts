@@ -1,4 +1,5 @@
 import type { KycActorType } from '../../kyc/application/KycContext.js'
+import type { CryptoFundingEconomicProcessingMode } from './FundingValuationWorkflow.js'
 
 export const CRYPTO_FUNDING_STATUSES = [
   'provider_pending',
@@ -55,6 +56,7 @@ export interface CryptoFundingIntent {
   provider: string
   idempotencyKey: string
   requestHash: string
+  economicProcessingMode: CryptoFundingEconomicProcessingMode
   eligibilityDecisionId: string | null
   eligibilityPolicyVersion: string | null
   eligibilityEvaluatedAt: Date | null

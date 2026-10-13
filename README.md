@@ -75,6 +75,7 @@ commit environment files or real connection credentials.
 | `ENABLE_FAKE_KYC_TEST_ROUTES` | No | Enables the hosted mock page and outcome endpoint in development/test. Default `false`; production rejects `true`. |
 | `PUBLIC_API_BASE_URL` | Hosted mock flow | Public API origin used to build mock provider URLs; defaults to `http://localhost:<PORT>` outside production. |
 | `CRYPTO_FUNDING_ENABLED` | No | Defaults to `false`; requires an explicitly configured supported provider. |
+| `CRYPTO_FUNDING_ECONOMIC_PROCESSING_MODE` | No | Defaults to `legacy_usdc_to_nines_v1`. `nzd_valuation_v1` classifies newly created intents for the funding-linked valuation workflow; the mode is immutable per intent. |
 | `CRYPTO_PROVIDER` | When funding enabled | Phase 4 supports only `fake`, and rejects enabled fake funding in production. |
 | `CRYPTO_SUPPORTED_ASSETS` | No | Comma-separated `ASSET:DECIMALS` values; default `USDC:6`. |
 | `CRYPTO_FUNDING_MIN_AMOUNT` | No | Positive exact decimal string; default `1`. |
@@ -82,6 +83,22 @@ commit environment files or real connection credentials.
 | `CRYPTO_FUNDING_INTENT_TTL_MINUTES` | No | Positive internal intent lifetime; default `60`. |
 | `CRYPTO_PROVIDER_MAX_FUTURE_SKEW_SECONDS` | No | Maximum accepted provider timestamp lead; default `300`. |
 | `CRYPTO_FAKE_WEBHOOK_SECRET` | Fake funding | At least 16 characters; development/test only. |
+| `VALUATION_PROVIDER` | No | Provider adapter name. This phase supports only `fake` outside production; production rejects it. |
+| `VALUATION_MAX_RATE_AGE_SECONDS` | No | Maximum observation age; safe development/test default `3600`. |
+| `FUNDING_VALUATION_ROUTE` | Valuation-governed funding | Ordered comma-separated `BASE/QUOTE` route ending in NZD; default `USDC/NZD`. The route is snapshotted at confirmation. |
+| `VALUATION_FAKE_RATES` | Fake valuation | Comma-separated `BASE/QUOTE=RATE` fixtures; development/test only. |
+| `FINANCIAL_FUNDING_ATTESTATION_DELIVERY_ENABLED` | No | Enables API to Financial attestation delivery; default `false`. |
+| `FINANCIAL_SERVICE_BASE_URL` | Financial delivery | Financial service origin; HTTPS is mandatory in production. |
+| `PLAYER_GAMEPLAY_ENABLED` | Player gameplay | Enables authenticated NINES balance, position, and wager routes. |
+| `NINES_BACKEND_SERVICE_BASE_URL` | Player gameplay | Race backend origin; HTTPS is mandatory in production. |
+| `NINES_BACKEND_AUTH_KEY_ID` / `NINES_BACKEND_AUTH_HMAC_SECRET` | Player gameplay | Dedicated API-to-backend service credential. |
+| `FINANCIAL_AUTH_HMAC_SECRET` | Financial delivery | API to Financial HMAC secret, at least 32 characters. Required explicitly in production. |
+| `FINANCIAL_AUTH_KEY_ID` | Financial delivery | Active API to Financial credential identifier. Required explicitly in production. |
+| `SECURITY_EVIDENCE_DELIVERY_ENABLED` | No | Enables API to Security evidence delivery; default `false`. |
+| `SECURITY_SERVICE_BASE_URL` | Security delivery | Security service origin; HTTPS is mandatory in production. |
+| `SECURITY_AUTH_HMAC_SECRET` | Security delivery | API to Security HMAC secret, at least 32 characters. Required explicitly in production. |
+| `SECURITY_AUTH_KEY_ID` | Security delivery | Active API to Security credential identifier. Required explicitly in production. |
+| `SERVICE_AUTH_HMAC_SECRET` / `SERVICE_AUTH_KEY_ID` | No | Deprecated shared-credential fallback for development/test only; never used in production. |
 | `TEST_DATABASE_URL` | Integration tests | Dedicated PostgreSQL database ending in `_test`. |
 
 Unsupported providers, invalid TTLs, fake production route configuration,
@@ -97,6 +114,50 @@ Migrations are applied in order:
 3. `003_phase_3_kyc.sql`
 4. `004_phase_3_5_kyc_lifecycle_hardening.sql`
 5. `005_phase_4_crypto_funding.sql`
+6. `006_confirmed_funding_attestations.sql`
+7. `007_nzd_valuation_infrastructure.sql`
+8. `008_nzd_valuation_hardening.sql`
+9. `009_funding_valuation_workflows.sql`
+10. `010_funding_valuation_orchestration.sql`
+11. `011_nines_issuance_authorizations.sql`
+12. `012_nines_issuance_delivery.sql`
+
+Migration 009 classifies all pre-existing funding as
+`legacy_usdc_to_nines_v1`. New intents use the explicitly configured immutable
+economic-processing mode. A valuation-governed intent creates exactly one
+`valuation_pending` workflow in the accepted-confirmation transaction and does
+not create the legacy Financial attestation. The workflow snapshots provider,
+route, policy identities, maximum rate age, NZD output semantics, and the
+reserved `nzd-valuation-to-nines-par-v1` identity. It performs no lookup,
+refresh, valuation, issuance, or Financial call.
+
+Migration 010 adds recoverable PostgreSQL leases for Stage 2 funding valuation
+processing and an immutable association between a workflow and its completed
+NZD valuation. Workers select only observations that existed and were valid at
+the workflow's frozen `valued_at`, using the snapshotted provider, policy,
+maximum age, and ordered route. Completion evidence and the
+`valuation_completed` transition commit atomically. Missing historical evidence
+is terminally `valuation_unavailable`; it is never repaired by calling or
+refreshing a provider. Stage 2 creates no issuance authorization, Financial
+instruction, request, or balance mutation.
+
+Migration 011 adds Stage 3 immutable NINES issuance authorization evidence. A
+separate worker claims only `valuation_completed` workflows, validates the
+frozen funding/completion linkage, and applies
+`nzd-valuation-to-nines-par-v1`: final NZD cents multiplied by exactly 10,000
+to produce scale-6 NINES minor units. Authorization persistence and the
+`issuance_pending` transition commit atomically. The authorization is not
+delivered in this stage; there is no Financial request, ledger write, or
+balance mutation.
+
+Migration 012 adds Stage 4 durable delivery state, append-only attempt and
+acknowledgement evidence, and the deferred coupling that permits
+`issuance_pending -> issuance_completed` only with a matching Financial
+acknowledgement. The delivery worker authenticates the immutable Stage 3
+payload with the existing service-HMAC boundary, retries transport and
+transient server failures with a fresh nonce, and never holds a database
+transaction open across the HTTP request. It does not revalue funding or alter
+the Stage 3 authorization.
 
 Phase 3 adds:
 
@@ -133,6 +194,37 @@ immutable confirmed-funding attestation outbox. The physical legacy table remain
 named `financial_funding_instructions`. Critical idempotency keys are unique
 in PostgreSQL, and a deferred trigger requires every status change to have a
 matching transition record.
+
+## Provider-neutral NZD valuation infrastructure
+
+The valuation module is intentionally disconnected from the active funding and
+attestation-v1 path. It establishes a vendor-neutral `NzdValuationProvider`, a
+deterministic development/test fake, immutable exact-decimal rate observations,
+cached valid-rate lookup, and a refresh service suitable for a later scheduler.
+Provider calls complete before the refresh service starts its persistence
+transaction.
+
+Rate lookups require an exact provider and validity-policy scope and explicitly
+return `valid`, `stale`, or `unavailable`; refreshes
+separately return `provider_failure` without altering existing observations or
+extending their validity. At `valid_until`, an observation cannot authorize a
+new valuation. Historical lookup never considers observations after its
+requested time. Repeated identical provider observations converge on one
+stored fingerprint, while later observations remain as append-only history.
+
+Each new observation records the configured maximum age, provider-supplied
+expiry (when present), internally calculated expiry, and final effective
+boundary independently. Immutable `completed_nzd_valuations` and ordered leg
+records durably capture a completed calculation and its exact observation
+snapshots. These records are not connected to funding or issuance.
+
+Valuation math uses only decimal strings and `BigInt`. Ordered rate legs can
+model direct routes such as `BTC -> NZD` or multi-leg routes such as
+`USDC -> USD -> NZD`. Intermediate values remain exact and are rounded once at
+the economic boundary by `nzd-valuation-rounding-v1`: NZD scale 2, HALF_EVEN.
+Results retain the exact ordered observation IDs needed by a future confirmed
+funding attestation v2. No external FX provider, scheduler, funding lifecycle
+state, attestation v2, or issuance change is introduced here.
 
 ## Crypto funding API
 
@@ -487,5 +579,7 @@ write a ledger. Financial and Security delivery are separately configurable.
 Pre-attestation Phase 4 rows are retained as
 `legacy_reconciliation_required`; they are never fabricated into v1 evidence or
 sent through the v1 delivery worker.
-HMAC service authentication is development/test-only and production startup
-fails closed until a production authenticator is configured.
+HMAC-SHA256 service authentication is supported over HTTPS in production.
+API to Financial and API to Security use independent credentials; an enabled
+integration fails startup when its relationship-specific secret or key ID is
+missing. The legacy shared credential variables are development/test-only.

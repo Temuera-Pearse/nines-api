@@ -11,6 +11,8 @@ import { TransitionCryptoFundingService } from './crypto/application/TransitionC
 import { PostgresCryptoFundingRepository } from './crypto/infrastructure/PostgresCryptoFundingRepository.js'
 import { FakeCryptoFundingProvider } from './crypto/providers/FakeCryptoFundingProvider.js'
 import type { CryptoFundingProvider } from './crypto/providers/CryptoFundingProvider.js'
+import { createFundingValuationProfileSnapshot } from './crypto/domain/FundingValuationWorkflow.js'
+import { PostgresFundingValuationWorkflowRepository } from './crypto/infrastructure/PostgresFundingValuationWorkflowRepository.js'
 import { EvaluateEligibilityService } from './eligibility/application/EvaluateEligibilityService.js'
 import { PostgresEligibilityDecisionRepository } from './eligibility/infrastructure/PostgresEligibilityDecisionRepository.js'
 import { PostgresRestrictionRepository } from './eligibility/infrastructure/PostgresRestrictionRepository.js'
@@ -43,6 +45,7 @@ import { errorHandler } from './shared/http/errorHandler.js'
 import { notFoundHandler } from './shared/http/notFoundHandler.js'
 import { createRequestContextMiddleware } from './shared/http/requestContext.js'
 import type { AppLogger } from './shared/observability/logger.js'
+import { PlayerGameplayGateway } from './gameplay/PlayerGameplayGateway.js'
 
 export function createCorsMiddleware(allowedOrigins: readonly string[]): RequestHandler {
   return (request, response, next) => {
@@ -72,6 +75,7 @@ export interface CreateAppDependencies {
   mockHostedKyc?: MockHostedKycOperations
   cryptoFundingProvider?: CryptoFundingProvider
   clock?: () => Date
+  gameplayGateway?: PlayerGameplayGateway
 }
 
 export function isMockHostedKycEnabled(config: AppConfig): boolean {
@@ -131,6 +135,7 @@ export function createApp(dependencies: CreateAppDependencies) {
     clock,
   )
   const cryptoRepository = new PostgresCryptoFundingRepository()
+  const fundingValuationWorkflows = new PostgresFundingValuationWorkflowRepository()
   const cryptoTransitions = new TransitionCryptoFundingService(
     cryptoRepository,
     new PostgresAuditRepository(),
@@ -145,6 +150,11 @@ export function createApp(dependencies: CreateAppDependencies) {
     minimumAmount: config.crypto.minimumAmount,
     maximumAmount: config.crypto.maximumAmount,
   }))
+  const fundingValuationProfile = config.valuation.provider
+    ? createFundingValuationProfileSnapshot({ provider: config.valuation.provider,
+      route: config.valuation.fundingRoute,
+      maximumRateAgeSeconds: config.valuation.maximumRateAgeSeconds })
+    : null
   const createCryptoFundingIntent = new CreateCryptoFundingIntentService(
     pool,
     new PostgresPlayerRepository(),
@@ -157,6 +167,8 @@ export function createApp(dependencies: CreateAppDependencies) {
     cryptoAssetPolicies,
     config.crypto.intentTtlMinutes * 60_000,
     clock,
+    config.crypto.economicProcessingMode,
+    fundingValuationProfile,
   )
   const getCryptoFundingIntent = new GetCryptoFundingIntentService(pool, cryptoRepository)
   const getCurrentPlayer =
@@ -185,6 +197,21 @@ export function createApp(dependencies: CreateAppDependencies) {
     clock,
   )
   const requireIdentity = requireAuth0Identity(verifier, logger)
+  const gameplayGateway = dependencies.gameplayGateway ??
+    (config.gameplay.enabled ? new PlayerGameplayGateway({
+      environment: config.environment,
+      financial: {
+        baseUrl: config.serviceDelivery.financialBaseUrl!,
+        keyId: config.serviceDelivery.financialKeyId!,
+        secret: config.serviceDelivery.financialHmacSecret!,
+      },
+      backend: {
+        baseUrl: config.gameplay.backendBaseUrl!,
+        keyId: config.gameplay.backendKeyId!,
+        secret: config.gameplay.backendHmacSecret!,
+      },
+      clock,
+    }) : undefined)
 
   const app = express()
   app.disable('x-powered-by')
@@ -213,17 +240,21 @@ export function createApp(dependencies: CreateAppDependencies) {
       startKycVerification,
       createCryptoFundingIntent,
       getCryptoFundingIntent,
+      gameplayGateway,
+      clock,
     }),
   )
   if (cryptoProvider) {
     const processCryptoProviderEvent = new ProcessCryptoProviderEventService(
       pool,
       cryptoRepository,
+      fundingValuationWorkflows,
       cryptoTransitions,
       new PostgresAuditRepository(),
       cryptoProvider,
       cryptoAssetPolicies,
       config.crypto.providerMaxFutureSkewSeconds * 1_000,
+      fundingValuationProfile,
       clock,
       config.environment,
     )

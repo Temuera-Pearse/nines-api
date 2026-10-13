@@ -68,6 +68,7 @@ export function verifyHmacSignature(input: {
   signature: string
   secret: string
 }): boolean {
+  if (!/^[0-9a-f]{64}$/.test(input.signature)) return false
   const expected = createHmac('sha256', input.secret)
     .update(signingInput(input.method, input.path, input.environment, input.serviceId,
       input.keyId, input.requestId,

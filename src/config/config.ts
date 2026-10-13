@@ -1,4 +1,5 @@
 import { parseEnvironment, type ParseEnvironmentOptions } from './env.js'
+import type { CryptoFundingEconomicProcessingMode } from '../crypto/domain/FundingValuationWorkflow.js'
 
 export interface AppConfig {
   readonly environment: 'development' | 'test' | 'production'
@@ -30,15 +31,34 @@ export interface AppConfig {
     intentTtlMinutes: number
     providerMaxFutureSkewSeconds: number
     fakeWebhookSecret: string | null
+    economicProcessingMode: CryptoFundingEconomicProcessingMode
+  }>
+  readonly valuation: Readonly<{
+    provider: 'fake' | null
+    maximumRateAgeSeconds: number
+    fundingRoute: readonly Readonly<{ baseAsset: string; quoteCurrency: string }>[]
+    fakeRates: readonly Readonly<{
+      baseAsset: string
+      quoteCurrency: string
+      rateDecimal: string
+    }>[]
   }>
   readonly serviceDelivery: Readonly<{
     fundingAttestationsEnabled: boolean
     financialBaseUrl: string | null
     securityEvidenceEnabled: boolean
     securityBaseUrl: string | null
-    hmacSecret: string | null
-    keyId: string
+    financialHmacSecret: string | null
+    financialKeyId: string | null
+    securityHmacSecret: string | null
+    securityKeyId: string | null
     pollIntervalMs: number
+  }>
+  readonly gameplay: Readonly<{
+    enabled: boolean
+    backendBaseUrl: string | null
+    backendHmacSecret: string | null
+    backendKeyId: string | null
   }>
 }
 
@@ -70,15 +90,30 @@ export function loadConfig(
       intentTtlMinutes: env.cryptoFundingIntentTtlMinutes,
       providerMaxFutureSkewSeconds: env.cryptoProviderMaxFutureSkewSeconds,
       fakeWebhookSecret: env.cryptoFakeWebhookSecret,
+      economicProcessingMode: env.cryptoFundingEconomicProcessingMode,
+    }),
+    valuation: Object.freeze({
+      provider: env.valuationProvider,
+      maximumRateAgeSeconds: env.valuationMaxRateAgeSeconds,
+      fundingRoute: Object.freeze(env.fundingValuationRoute.map((entry) => Object.freeze({ ...entry }))),
+      fakeRates: Object.freeze(env.valuationFakeRates.map((entry) => Object.freeze({ ...entry }))),
     }),
     serviceDelivery: Object.freeze({
       fundingAttestationsEnabled: env.fundingAttestationDeliveryEnabled,
       financialBaseUrl: env.financialServiceBaseUrl,
       securityEvidenceEnabled: env.securityEvidenceDeliveryEnabled,
       securityBaseUrl: env.securityServiceBaseUrl,
-      hmacSecret: env.serviceAuthHmacSecret,
-      keyId: env.serviceAuthKeyId,
+      financialHmacSecret: env.financialAuthHmacSecret,
+      financialKeyId: env.financialAuthKeyId,
+      securityHmacSecret: env.securityAuthHmacSecret,
+      securityKeyId: env.securityAuthKeyId,
       pollIntervalMs: env.serviceDeliveryPollIntervalMs,
+    }),
+    gameplay: Object.freeze({
+      enabled: env.playerGameplayEnabled,
+      backendBaseUrl: env.backendServiceBaseUrl,
+      backendHmacSecret: env.backendAuthHmacSecret,
+      backendKeyId: env.backendAuthKeyId,
     }),
   })
 }

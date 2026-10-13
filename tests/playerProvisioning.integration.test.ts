@@ -97,6 +97,12 @@ describe('database migrations', () => {
       '004_phase_3_5_kyc_lifecycle_hardening.sql',
       '005_phase_4_crypto_funding.sql',
       '006_confirmed_funding_attestations.sql',
+      '007_nzd_valuation_infrastructure.sql',
+      '008_nzd_valuation_hardening.sql',
+      '009_funding_valuation_workflows.sql',
+      '010_funding_valuation_orchestration.sql',
+      '011_nines_issuance_authorizations.sql',
+      '012_nines_issuance_delivery.sql',
     ])
   })
 

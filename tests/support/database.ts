@@ -26,6 +26,16 @@ export async function resetAndMigrateTestDatabase(pool: Pool): Promise<void> {
 }
 
 export async function resetTestDatabase(pool: Pool): Promise<void> {
+  await pool.query('DROP TABLE IF EXISTS nines_issuance_acknowledgements CASCADE')
+  await pool.query('DROP TABLE IF EXISTS nines_issuance_delivery_attempts CASCADE')
+  await pool.query('DROP TABLE IF EXISTS nines_issuance_deliveries CASCADE')
+  await pool.query('DROP TABLE IF EXISTS nines_issuance_authorizations CASCADE')
+  await pool.query('DROP TABLE IF EXISTS funding_nzd_valuation_completions CASCADE')
+  await pool.query('DROP TABLE IF EXISTS funding_valuation_workflow_route_pairs CASCADE')
+  await pool.query('DROP TABLE IF EXISTS funding_valuation_workflows CASCADE')
+  await pool.query('DROP TABLE IF EXISTS completed_nzd_valuation_legs CASCADE')
+  await pool.query('DROP TABLE IF EXISTS completed_nzd_valuations CASCADE')
+  await pool.query('DROP TABLE IF EXISTS valuation_rate_observations CASCADE')
   await pool.query('DROP TABLE IF EXISTS security_evidence_outbox CASCADE')
   await pool.query('DROP TABLE IF EXISTS financial_funding_delivery_attempts CASCADE')
   await pool.query('DROP TABLE IF EXISTS crypto_funding_reconciliations CASCADE')
@@ -52,6 +62,16 @@ export async function resetTestDatabase(pool: Pool): Promise<void> {
 export async function truncatePhase1Tables(pool: Pool): Promise<void> {
   await pool.query(
     `TRUNCATE TABLE
+       nines_issuance_acknowledgements,
+       nines_issuance_delivery_attempts,
+       nines_issuance_deliveries,
+       nines_issuance_authorizations,
+       funding_nzd_valuation_completions,
+       funding_valuation_workflow_route_pairs,
+       funding_valuation_workflows,
+       completed_nzd_valuation_legs,
+       completed_nzd_valuations,
+       valuation_rate_observations,
        security_evidence_outbox,
        financial_funding_delivery_attempts,
        crypto_funding_reconciliations,
