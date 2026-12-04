@@ -22,6 +22,8 @@ export interface ParsedEnvironment {
   kycVerificationTtlDays: number
   kycProviderMaxFutureSkewSeconds: number
   enableFakeKycTestRoutes: boolean
+  enableLocalPlayerFixtureRoutes: boolean
+  localPlayerFixtureSecret: string | null
   publicApiBaseUrl: string | null
   cryptoFundingEnabled: boolean
   cryptoProvider: 'fake' | null
@@ -39,6 +41,7 @@ export interface ParsedEnvironment {
   fundingAttestationDeliveryEnabled: boolean
   financialServiceBaseUrl: string | null
   securityEvidenceDeliveryEnabled: boolean
+  securityOperationalControlsEnabled: boolean
   securityServiceBaseUrl: string | null
   financialAuthHmacSecret: string | null
   financialAuthKeyId: string | null
@@ -46,10 +49,19 @@ export interface ParsedEnvironment {
   securityAuthKeyId: string | null
   serviceDeliveryPollIntervalMs: number
   playerGameplayEnabled: boolean
+  playerWithdrawalsEnabled: boolean
   backendServiceBaseUrl: string | null
   backendAuthHmacSecret: string | null
   backendAuthKeyId: string | null
+  adminBffEnabled: boolean
+  adminPrincipals: Record<string, { role: AdminRole; displayName: string | null }>
 }
+
+export const adminRoles = [
+  'viewer', 'support', 'treasury_operator', 'treasury_admin', 'risk_admin',
+  'operations_admin',
+] as const
+export type AdminRole = typeof adminRoles[number]
 
 export interface ParseEnvironmentOptions {
   requireDatabase?: boolean
@@ -145,6 +157,32 @@ function parseBoolean(value: string | undefined, name: string): boolean {
   if (value === 'true') return true
   if (value === 'false') return false
   throw new Error(`${name} must be true or false`)
+}
+
+function parseAdminPrincipals(value: string | undefined): ParsedEnvironment['adminPrincipals'] {
+  if (!value?.trim()) return {}
+  let parsed: unknown
+  try { parsed = JSON.parse(value) } catch { throw new Error('NINES_ADMIN_PRINCIPALS must be a JSON object') }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('NINES_ADMIN_PRINCIPALS must be a JSON object')
+  }
+  const roles = new Set<string>(adminRoles)
+  const result: ParsedEnvironment['adminPrincipals'] = {}
+  for (const [subject, entry] of Object.entries(parsed)) {
+    if (!subject.trim() || subject !== subject.trim() || subject.length > 255 ||
+        !entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new Error('NINES_ADMIN_PRINCIPALS contains an invalid principal')
+    }
+    const role = (entry as Record<string, unknown>).role
+    const displayName = (entry as Record<string, unknown>).displayName
+    if (typeof role !== 'string' || !roles.has(role) ||
+        (displayName !== undefined && (typeof displayName !== 'string' || !displayName.trim()))) {
+      throw new Error('NINES_ADMIN_PRINCIPALS contains an invalid role or displayName')
+    }
+    result[subject] = { role: role as AdminRole,
+      displayName: typeof displayName === 'string' ? displayName.trim() : null }
+  }
+  return result
 }
 
 function parseCryptoAssets(value: string | undefined): Array<{ asset: string; decimals: number }> {
@@ -316,6 +354,25 @@ export function parseEnvironment(
   if (nodeEnvironment === 'production' && enableFakeKycTestRoutes) {
     throw new Error('ENABLE_FAKE_KYC_TEST_ROUTES cannot be enabled in production')
   }
+  const enableLocalPlayerFixtureRoutes = parseBoolean(
+    source.ENABLE_LOCAL_PLAYER_FIXTURE_ROUTES,
+    'ENABLE_LOCAL_PLAYER_FIXTURE_ROUTES',
+  )
+  const localPlayerFixtureSecret = source.LOCAL_PLAYER_FIXTURE_SECRET?.trim() || null
+  if (nodeEnvironment === 'production' && enableLocalPlayerFixtureRoutes) {
+    throw new Error('ENABLE_LOCAL_PLAYER_FIXTURE_ROUTES cannot be enabled in production')
+  }
+  if (enableLocalPlayerFixtureRoutes &&
+      (!localPlayerFixtureSecret || localPlayerFixtureSecret.length < 32)) {
+    throw new Error(
+      'LOCAL_PLAYER_FIXTURE_SECRET must contain at least 32 characters when local player fixtures are enabled',
+    )
+  }
+  if (!enableLocalPlayerFixtureRoutes && localPlayerFixtureSecret) {
+    throw new Error(
+      'LOCAL_PLAYER_FIXTURE_SECRET requires ENABLE_LOCAL_PLAYER_FIXTURE_ROUTES=true',
+    )
+  }
   const cryptoFundingEnabled = parseBoolean(source.CRYPTO_FUNDING_ENABLED, 'CRYPTO_FUNDING_ENABLED')
   const cryptoProviderValue = source.CRYPTO_PROVIDER?.trim() || null
   if (cryptoProviderValue !== null && cryptoProviderValue !== 'fake') throw new Error('CRYPTO_PROVIDER must be fake when configured')
@@ -373,30 +430,57 @@ export function parseEnvironment(
     'FINANCIAL_FUNDING_ATTESTATION_DELIVERY_ENABLED')
   const playerGameplayEnabled = parseBoolean(
     source.PLAYER_GAMEPLAY_ENABLED, 'PLAYER_GAMEPLAY_ENABLED')
+  const playerWithdrawalsEnabled = parseBoolean(
+    source.PLAYER_WITHDRAWALS_ENABLED, 'PLAYER_WITHDRAWALS_ENABLED')
+  const adminBffEnabled = parseBoolean(source.NINES_ADMIN_BFF_ENABLED, 'NINES_ADMIN_BFF_ENABLED')
+  const adminPrincipals = parseAdminPrincipals(source.NINES_ADMIN_PRINCIPALS)
+  if (adminBffEnabled && Object.keys(adminPrincipals).length === 0) {
+    throw new Error('NINES_ADMIN_PRINCIPALS must contain at least one principal when the Admin BFF is enabled')
+  }
+  if (nodeEnvironment === 'production' &&
+      (source.NINES_ADMIN_DEV_AUTH_BYPASS === 'true' || source.NINES_ADMIN_FIXTURE_TOKEN?.trim())) {
+    throw new Error('Development Admin authentication bypasses and fixture credentials are forbidden in production')
+  }
+  if (nodeEnvironment === 'production' && Object.keys(adminPrincipals)
+    .some((subject) => /^(local|fixture|dev)\|/i.test(subject))) {
+    throw new Error('Local or fixture administrator subjects are forbidden in production')
+  }
+  if (nodeEnvironment === 'production' && playerWithdrawalsEnabled) {
+    throw new Error('Local simulated player withdrawals cannot be enabled in production')
+  }
   const securityEvidenceDeliveryEnabled = parseBoolean(
     source.SECURITY_EVIDENCE_DELIVERY_ENABLED, 'SECURITY_EVIDENCE_DELIVERY_ENABLED')
+  const securityOperationalControlsEnabled = parseBoolean(
+    source.SECURITY_OPERATIONAL_CONTROLS_ENABLED, 'SECURITY_OPERATIONAL_CONTROLS_ENABLED')
+  if (nodeEnvironment === 'production' &&
+      (cryptoFundingEnabled || playerGameplayEnabled || playerWithdrawalsEnabled || adminBffEnabled) &&
+      !securityOperationalControlsEnabled) {
+    throw new Error('SECURITY_OPERATIONAL_CONTROLS_ENABLED is required for production sensitive operations')
+  }
   const financialServiceBaseUrl = parseServiceBaseUrl(source.FINANCIAL_SERVICE_BASE_URL,
     'FINANCIAL_SERVICE_BASE_URL', nodeEnvironment)
   const backendServiceBaseUrl = parseServiceBaseUrl(source.NINES_BACKEND_SERVICE_BASE_URL,
     'NINES_BACKEND_SERVICE_BASE_URL', nodeEnvironment)
   const securityServiceBaseUrl = parseServiceBaseUrl(source.SECURITY_SERVICE_BASE_URL,
     'SECURITY_SERVICE_BASE_URL', nodeEnvironment)
-  if ((fundingAttestationDeliveryEnabled || playerGameplayEnabled) && !financialServiceBaseUrl) {
+  if ((fundingAttestationDeliveryEnabled || playerGameplayEnabled || playerWithdrawalsEnabled || adminBffEnabled) &&
+      !financialServiceBaseUrl) {
     throw new Error('FINANCIAL_SERVICE_BASE_URL is required when Financial integration is enabled')
   }
-  if (playerGameplayEnabled && !backendServiceBaseUrl) {
-    throw new Error('NINES_BACKEND_SERVICE_BASE_URL is required when player gameplay is enabled')
+  if ((playerGameplayEnabled || adminBffEnabled) && !backendServiceBaseUrl) {
+    throw new Error('NINES_BACKEND_SERVICE_BASE_URL is required when player gameplay or the Admin BFF is enabled')
   }
-  if (securityEvidenceDeliveryEnabled && !securityServiceBaseUrl) {
-    throw new Error('SECURITY_SERVICE_BASE_URL is required when security evidence delivery is enabled')
+  if ((securityEvidenceDeliveryEnabled || securityOperationalControlsEnabled) && !securityServiceBaseUrl) {
+    throw new Error('SECURITY_SERVICE_BASE_URL is required when Security integration is enabled')
   }
   const financialCredential = parseOutboundServiceCredential(source, nodeEnvironment,
-    fundingAttestationDeliveryEnabled || playerGameplayEnabled,
+    fundingAttestationDeliveryEnabled || playerGameplayEnabled || playerWithdrawalsEnabled || adminBffEnabled,
     'FINANCIAL_AUTH_HMAC_SECRET', 'FINANCIAL_AUTH_KEY_ID')
   const backendCredential = parseOutboundServiceCredential(source, nodeEnvironment,
-    playerGameplayEnabled, 'NINES_BACKEND_AUTH_HMAC_SECRET', 'NINES_BACKEND_AUTH_KEY_ID')
+    playerGameplayEnabled || adminBffEnabled, 'NINES_BACKEND_AUTH_HMAC_SECRET', 'NINES_BACKEND_AUTH_KEY_ID')
   const securityCredential = parseOutboundServiceCredential(source, nodeEnvironment,
-    securityEvidenceDeliveryEnabled, 'SECURITY_AUTH_HMAC_SECRET', 'SECURITY_AUTH_KEY_ID')
+    securityEvidenceDeliveryEnabled || securityOperationalControlsEnabled,
+    'SECURITY_AUTH_HMAC_SECRET', 'SECURITY_AUTH_KEY_ID')
   if (nodeEnvironment === 'production' && fundingAttestationDeliveryEnabled &&
       securityEvidenceDeliveryEnabled &&
       financialCredential.secret === securityCredential.secret) {
@@ -430,6 +514,8 @@ export function parseEnvironment(
       'KYC_PROVIDER_MAX_FUTURE_SKEW_SECONDS',
     ),
     enableFakeKycTestRoutes,
+    enableLocalPlayerFixtureRoutes,
+    localPlayerFixtureSecret,
     publicApiBaseUrl: parsePublicApiBaseUrl(
       source.PUBLIC_API_BASE_URL,
       nodeEnvironment,
@@ -452,6 +538,7 @@ export function parseEnvironment(
     fundingAttestationDeliveryEnabled,
     financialServiceBaseUrl,
     securityEvidenceDeliveryEnabled,
+    securityOperationalControlsEnabled,
     securityServiceBaseUrl,
     financialAuthHmacSecret: financialCredential.secret,
     financialAuthKeyId: financialCredential.keyId,
@@ -460,8 +547,11 @@ export function parseEnvironment(
     serviceDeliveryPollIntervalMs: parsePositiveInteger(source.SERVICE_DELIVERY_POLL_INTERVAL_MS,
       1000, 'SERVICE_DELIVERY_POLL_INTERVAL_MS'),
     playerGameplayEnabled,
+    playerWithdrawalsEnabled,
     backendServiceBaseUrl,
     backendAuthHmacSecret: backendCredential.secret,
     backendAuthKeyId: backendCredential.keyId,
+    adminBffEnabled,
+    adminPrincipals,
   }
 }

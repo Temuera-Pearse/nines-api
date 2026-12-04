@@ -160,4 +160,54 @@ describe('service delivery authentication configuration', () => {
     expect(config.serviceDelivery).toMatchObject({
       financialHmacSecret: 'x'.repeat(32), financialKeyId: 'development-v1' })
   })
+
+  it('requires authenticated Security state when operational controls are enabled', () => {
+    const enabled = { ...productionBase, SECURITY_OPERATIONAL_CONTROLS_ENABLED: 'true',
+      SECURITY_SERVICE_BASE_URL: 'https://security.example' }
+    expect(() => loadConfig(enabled, { requireDatabase: false })).toThrow('SECURITY_AUTH_HMAC_SECRET')
+    const config = loadConfig({ ...enabled, SECURITY_AUTH_HMAC_SECRET: 's'.repeat(32),
+      SECURITY_AUTH_KEY_ID: 'api-security-v1' }, { requireDatabase: false })
+    expect(config.serviceDelivery.operationalSecurityEnabled).toBe(true)
+  })
+
+  it('rejects production economic operations without operational Security controls', () => {
+    expect(() => loadConfig({ ...productionBase, PLAYER_GAMEPLAY_ENABLED: 'true',
+      FINANCIAL_SERVICE_BASE_URL: 'https://financial.example',
+      NINES_BACKEND_SERVICE_BASE_URL: 'https://backend.example',
+      FINANCIAL_AUTH_HMAC_SECRET: 'f'.repeat(32), FINANCIAL_AUTH_KEY_ID: 'api-financial-v1',
+      NINES_BACKEND_AUTH_HMAC_SECRET: 'b'.repeat(32), NINES_BACKEND_AUTH_KEY_ID: 'api-backend-v1',
+    }, { requireDatabase: false })).toThrow('SECURITY_OPERATIONAL_CONTROLS_ENABLED')
+  })
+})
+
+describe('Admin BFF configuration', () => {
+  it('requires explicit server-side principals and both authenticated service targets', () => {
+    expect(() => loadConfig({ ...baseEnvironment, NODE_ENV: 'development',
+      NINES_ADMIN_BFF_ENABLED: 'true' }, { requireDatabase: false }))
+      .toThrow('NINES_ADMIN_PRINCIPALS')
+    const config = loadConfig({ ...baseEnvironment, NODE_ENV: 'development',
+      NINES_ADMIN_BFF_ENABLED: 'true',
+      NINES_ADMIN_PRINCIPALS: JSON.stringify({ 'auth0|ops': {
+        role: 'operations_admin', displayName: 'Local Operations' } }),
+      FINANCIAL_SERVICE_BASE_URL: 'http://financial.test',
+      NINES_BACKEND_SERVICE_BASE_URL: 'http://backend.test',
+      FINANCIAL_AUTH_HMAC_SECRET: 'f'.repeat(32), FINANCIAL_AUTH_KEY_ID: 'api-financial-v1',
+      NINES_BACKEND_AUTH_HMAC_SECRET: 'b'.repeat(32), NINES_BACKEND_AUTH_KEY_ID: 'api-backend-v1',
+    }, { requireDatabase: false })
+    expect(config.adminBff.principals['auth0|ops']).toEqual({
+      role: 'operations_admin', displayName: 'Local Operations' })
+  })
+
+  it('rejects superuser mappings and development authentication fixtures', () => {
+    expect(() => loadConfig({ ...baseEnvironment, NODE_ENV: 'development',
+      NINES_ADMIN_PRINCIPALS: JSON.stringify({ 'auth0|root': { role: 'super_admin' } }),
+    }, { requireDatabase: false })).toThrow('invalid role')
+    expect(() => loadConfig({ ...baseEnvironment, NODE_ENV: 'production',
+      PUBLIC_API_BASE_URL: 'https://api.example', NINES_ADMIN_DEV_AUTH_BYPASS: 'true',
+    }, { requireDatabase: false })).toThrow('forbidden in production')
+    expect(() => loadConfig({ ...baseEnvironment, NODE_ENV: 'production',
+      PUBLIC_API_BASE_URL: 'https://api.example',
+      NINES_ADMIN_PRINCIPALS: JSON.stringify({ 'local|fixture-admin': { role: 'viewer' } }),
+    }, { requireDatabase: false })).toThrow('subjects are forbidden in production')
+  })
 })

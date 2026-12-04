@@ -73,6 +73,8 @@ commit environment files or real connection credentials.
 | `KYC_VERIFICATION_TTL_DAYS` | No | Positive verified-profile lifetime; default `365`. |
 | `KYC_PROVIDER_MAX_FUTURE_SKEW_SECONDS` | No | Maximum accepted provider event clock lead; default `300`. |
 | `ENABLE_FAKE_KYC_TEST_ROUTES` | No | Enables the hosted mock page and outcome endpoint in development/test. Default `false`; production rejects `true`. |
+| `ENABLE_LOCAL_PLAYER_FIXTURE_ROUTES` | No | Enables authenticated, development/test-only self-activation after verified KYC. Production rejects `true`. |
+| `LOCAL_PLAYER_FIXTURE_SECRET` | Local fixture | At least 32 characters and required when local player fixtures are enabled. Requests must also carry a valid human JWT. |
 | `PUBLIC_API_BASE_URL` | Hosted mock flow | Public API origin used to build mock provider URLs; defaults to `http://localhost:<PORT>` outside production. |
 | `CRYPTO_FUNDING_ENABLED` | No | Defaults to `false`; requires an explicitly configured supported provider. |
 | `CRYPTO_FUNDING_ECONOMIC_PROCESSING_MODE` | No | Defaults to `legacy_usdc_to_nines_v1`. `nzd_valuation_v1` classifies newly created intents for the funding-linked valuation workflow; the mode is immutable per intent. |
@@ -90,11 +92,15 @@ commit environment files or real connection credentials.
 | `FINANCIAL_FUNDING_ATTESTATION_DELIVERY_ENABLED` | No | Enables API to Financial attestation delivery; default `false`. |
 | `FINANCIAL_SERVICE_BASE_URL` | Financial delivery | Financial service origin; HTTPS is mandatory in production. |
 | `PLAYER_GAMEPLAY_ENABLED` | Player gameplay | Enables authenticated NINES balance, position, and wager routes. |
+| `PLAYER_WITHDRAWALS_ENABLED` | Local withdrawals | Enables authenticated local/test NINES withdrawal routes. Production rejects `true`. |
 | `NINES_BACKEND_SERVICE_BASE_URL` | Player gameplay | Race backend origin; HTTPS is mandatory in production. |
 | `NINES_BACKEND_AUTH_KEY_ID` / `NINES_BACKEND_AUTH_HMAC_SECRET` | Player gameplay | Dedicated API-to-backend service credential. |
+| `NINES_ADMIN_BFF_ENABLED` | No | Enables the trusted, audited Admin BFF. Requires explicit Financial and Backend targets/credentials plus at least one mapped principal. |
+| `NINES_ADMIN_PRINCIPALS` | Admin BFF | JSON object mapping verified human JWT subjects to one least-privilege server role and optional display name. Role claims and browser headers are ignored. |
 | `FINANCIAL_AUTH_HMAC_SECRET` | Financial delivery | API to Financial HMAC secret, at least 32 characters. Required explicitly in production. |
 | `FINANCIAL_AUTH_KEY_ID` | Financial delivery | Active API to Financial credential identifier. Required explicitly in production. |
 | `SECURITY_EVIDENCE_DELIVERY_ENABLED` | No | Enables API to Security evidence delivery; default `false`. |
+| `SECURITY_OPERATIONAL_CONTROLS_ENABLED` | Production sensitive operations | Enables fail-closed shared throttling and durable security events. Production gameplay, funding, withdrawals, or Admin BFF require it. |
 | `SECURITY_SERVICE_BASE_URL` | Security delivery | Security service origin; HTTPS is mandatory in production. |
 | `SECURITY_AUTH_HMAC_SECRET` | Security delivery | API to Security HMAC secret, at least 32 characters. Required explicitly in production. |
 | `SECURITY_AUTH_KEY_ID` | Security delivery | Active API to Security credential identifier. Required explicitly in production. |

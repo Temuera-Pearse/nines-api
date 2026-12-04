@@ -3,7 +3,7 @@ import type { AuthenticatedRequest } from '../../auth/auth0Jwt.js'
 import type { CreateCryptoFundingIntentService } from '../../crypto/application/CreateCryptoFundingIntentService.js'
 import type { GetCryptoFundingIntentService } from '../../crypto/application/GetCryptoFundingIntentService.js'
 import type { ResolveOrCreatePlayerService } from '../../players/application/ResolveOrCreatePlayerService.js'
-import { AppError } from '../../shared/http/AppError.js'
+import { AppError, isAppError } from '../../shared/http/AppError.js'
 import { requireRequestContext } from '../../shared/http/requestContext.js'
 
 const SAFE_KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
@@ -14,6 +14,8 @@ export interface CryptoFundingRouteDependencies {
   resolvePlayer: ResolveOrCreatePlayerService
   createCryptoFundingIntent: CreateCryptoFundingIntentService
   getCryptoFundingIntent: GetCryptoFundingIntentService
+  fundingSecurityGuard?: RequestHandler
+  operationalSecurity?: import('../../security/OperationalSecurityGateway.js').OperationalSecurityGatewayContract
 }
 
 function identity(request: AuthenticatedRequest) {
@@ -30,7 +32,9 @@ function key(request: AuthenticatedRequest): string {
 
 export function createCryptoFundingRouter(dependencies: CryptoFundingRouteDependencies): Router {
   const router = Router()
-  router.post('/crypto/funding-intents', dependencies.requireIdentity, (request: AuthenticatedRequest, response, next) => {
+  router.post('/crypto/funding-intents', dependencies.requireIdentity,
+    ...(dependencies.fundingSecurityGuard ? [dependencies.fundingSecurityGuard] : []),
+    (request: AuthenticatedRequest, response, next) => {
     const context = requireRequestContext(request)
     let idempotencyKey: string
     try { idempotencyKey = key(request) } catch (error) { next(error); return }
@@ -42,7 +46,15 @@ export function createCryptoFundingRouter(dependencies: CryptoFundingRouteDepend
       .then(({ player }) => dependencies.createCryptoFundingIntent.execute(
         { playerId: player.id, asset: body.asset as string, amount: body.amount as string, idempotencyKey },
         { actorType: 'PLAYER', actorId: request.identity!.subject, correlationId: context.correlationId },
-      )).then((intent) => response.status(200).json(intent)).catch(next)
+      )).then((intent) => response.status(200).json(intent)).catch((error: unknown) => {
+        if (isAppError(error) && /IDEMPOTENCY|REPLAY|CONFLICT/.test(error.code)) {
+          void dependencies.operationalSecurity?.record({ actor: { type: 'player', id: request.identity!.subject },
+            eventType: 'repeated_economic_request', outcome: 'observed',
+            correlationId: context.correlationId, metadata: { operation: 'funding', category: error.code } })
+            .catch(() => undefined).finally(() => next(error)); return
+        }
+        next(error)
+      })
   })
   router.get('/crypto/funding-intents', dependencies.requireIdentity, (request: AuthenticatedRequest, response, next) => {
     const context = requireRequestContext(request)

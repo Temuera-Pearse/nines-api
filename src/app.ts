@@ -46,6 +46,14 @@ import { notFoundHandler } from './shared/http/notFoundHandler.js'
 import { createRequestContextMiddleware } from './shared/http/requestContext.js'
 import type { AppLogger } from './shared/observability/logger.js'
 import { PlayerGameplayGateway } from './gameplay/PlayerGameplayGateway.js'
+import { PlayerWithdrawalGateway } from './withdrawals/PlayerWithdrawalGateway.js'
+import { ChangeAccountStatusService } from './players/application/ChangeAccountStatusService.js'
+import { PostgresAccountStatusTransitionRepository } from './players/infrastructure/PostgresAccountStatusTransitionRepository.js'
+import { createLocalPlayerFixtureRouter } from './routes/dev/localPlayerFixtureRoutes.js'
+import { createAdminBffRouter } from './admin/adminBffRoutes.js'
+import { AdminServiceGateway, type AdminServiceGatewayContract } from './admin/AdminServiceGateway.js'
+import { anonymousConnectionActor, authenticatedPlayerActor, OperationalSecurityGateway,
+  type OperationalSecurityGatewayContract } from './security/OperationalSecurityGateway.js'
 
 export function createCorsMiddleware(allowedOrigins: readonly string[]): RequestHandler {
   return (request, response, next) => {
@@ -76,6 +84,9 @@ export interface CreateAppDependencies {
   cryptoFundingProvider?: CryptoFundingProvider
   clock?: () => Date
   gameplayGateway?: PlayerGameplayGateway
+  withdrawalGateway?: PlayerWithdrawalGateway
+  adminGateway?: AdminServiceGatewayContract
+  operationalSecurity?: OperationalSecurityGatewayContract
 }
 
 export function isMockHostedKycEnabled(config: AppConfig): boolean {
@@ -196,7 +207,20 @@ export function createApp(dependencies: CreateAppDependencies) {
     kycProvider,
     clock,
   )
-  const requireIdentity = requireAuth0Identity(verifier, logger)
+  const operationalSecurity = dependencies.operationalSecurity ??
+    (config.serviceDelivery.operationalSecurityEnabled ? new OperationalSecurityGateway({
+      environment: config.environment, baseUrl: config.serviceDelivery.securityBaseUrl!,
+      keyId: config.serviceDelivery.securityKeyId!, secret: config.serviceDelivery.securityHmacSecret!, clock,
+    }) : undefined)
+  const baseRequireIdentity = requireAuth0Identity(verifier, logger, operationalSecurity
+    ? ({ category, correlationId }) => operationalSecurity.record({
+      actor: { type: 'anonymous', id: null }, eventType: 'authentication_failure', outcome: 'denied',
+      correlationId, metadata: { category },
+    }) : undefined)
+  const requireIdentity: RequestHandler = operationalSecurity
+    ? (request, response, next) => operationalSecurity.guard('authentication', anonymousConnectionActor)(
+      request, response, (error?: unknown) => error ? next(error) : baseRequireIdentity(request, response, next))
+    : baseRequireIdentity
   const gameplayGateway = dependencies.gameplayGateway ??
     (config.gameplay.enabled ? new PlayerGameplayGateway({
       environment: config.environment,
@@ -210,6 +234,28 @@ export function createApp(dependencies: CreateAppDependencies) {
         keyId: config.gameplay.backendKeyId!,
         secret: config.gameplay.backendHmacSecret!,
       },
+      clock,
+    }) : undefined)
+  const withdrawalGateway = dependencies.withdrawalGateway ??
+    (config.withdrawals.enabled ? new PlayerWithdrawalGateway({
+      environment: config.environment,
+      baseUrl: config.serviceDelivery.financialBaseUrl!,
+      keyId: config.serviceDelivery.financialKeyId!,
+      secret: config.serviceDelivery.financialHmacSecret!,
+      clock,
+    }) : undefined)
+  const adminGateway = dependencies.adminGateway ??
+    (config.adminBff.enabled ? new AdminServiceGateway({
+      environment: config.environment,
+      financial: { baseUrl: config.serviceDelivery.financialBaseUrl!,
+        keyId: config.serviceDelivery.financialKeyId!,
+        secret: config.serviceDelivery.financialHmacSecret! },
+      backend: { baseUrl: config.gameplay.backendBaseUrl!,
+        keyId: config.gameplay.backendKeyId!, secret: config.gameplay.backendHmacSecret! },
+      ...(config.serviceDelivery.operationalSecurityEnabled ? { security: {
+        baseUrl: config.serviceDelivery.securityBaseUrl!, keyId: config.serviceDelivery.securityKeyId!,
+        secret: config.serviceDelivery.securityHmacSecret!,
+      } } : {}),
       clock,
     }) : undefined)
 
@@ -230,6 +276,14 @@ export function createApp(dependencies: CreateAppDependencies) {
     response.setHeader('Link', '</health/live>; rel="successor-version"')
     response.status(200).json({ status: 'live', service: 'nines-api' })
   })
+  if (config.adminBff.enabled) {
+    if (!adminGateway) throw new Error('Admin BFF requires authenticated service gateways')
+    app.use('/v1/admin', createAdminBffRouter({ config: config.adminBff,
+      requireIdentity, pool, gateway: adminGateway,
+      securityGuard: operationalSecurity?.guard('administration', (request) => ({
+        type: 'administrator', id: request.identity?.subject ?? null })),
+      operationalSecurity }))
+  }
   app.use(
     '/v1',
     createV1Router({
@@ -241,6 +295,11 @@ export function createApp(dependencies: CreateAppDependencies) {
       createCryptoFundingIntent,
       getCryptoFundingIntent,
       gameplayGateway,
+      withdrawalGateway,
+      wagerSecurityGuard: operationalSecurity?.guard('wager', authenticatedPlayerActor),
+      withdrawalSecurityGuard: operationalSecurity?.guard('withdrawal', authenticatedPlayerActor),
+      fundingSecurityGuard: operationalSecurity?.guard('funding', authenticatedPlayerActor),
+      operationalSecurity,
       clock,
     }),
   )
@@ -298,6 +357,22 @@ export function createApp(dependencies: CreateAppDependencies) {
       '/dev/kyc/mock',
       createMockKycRouter(mockHostedKyc),
     )
+  }
+  if (config.localPlayerFixtures.enabled) {
+    if (!config.localPlayerFixtures.secret) {
+      throw new Error('Local player fixture routes require an authentication secret')
+    }
+    app.use('/dev/player-fixtures', createLocalPlayerFixtureRouter({
+      requireIdentity,
+      getCurrentPlayer,
+      changeAccountStatus: new ChangeAccountStatusService(
+        pool,
+        new PostgresPlayerRepository(),
+        new PostgresAccountStatusTransitionRepository(),
+        new PostgresAuditRepository(),
+      ),
+      secret: config.localPlayerFixtures.secret,
+    }))
   }
   app.use(notFoundHandler)
   app.use(errorHandler)

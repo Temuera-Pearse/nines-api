@@ -1,4 +1,4 @@
-import { parseEnvironment, type ParseEnvironmentOptions } from './env.js'
+import { parseEnvironment, type AdminRole, type ParseEnvironmentOptions } from './env.js'
 import type { CryptoFundingEconomicProcessingMode } from '../crypto/domain/FundingValuationWorkflow.js'
 
 export interface AppConfig {
@@ -21,6 +21,10 @@ export interface AppConfig {
     providerMaxFutureSkewSeconds: number
     enableFakeTestRoutes: boolean
     publicApiBaseUrl: string | null
+  }>
+  readonly localPlayerFixtures: Readonly<{
+    enabled: boolean
+    secret: string | null
   }>
   readonly crypto: Readonly<{
     fundingEnabled: boolean
@@ -47,6 +51,7 @@ export interface AppConfig {
     fundingAttestationsEnabled: boolean
     financialBaseUrl: string | null
     securityEvidenceEnabled: boolean
+    operationalSecurityEnabled: boolean
     securityBaseUrl: string | null
     financialHmacSecret: string | null
     financialKeyId: string | null
@@ -59,6 +64,13 @@ export interface AppConfig {
     backendBaseUrl: string | null
     backendHmacSecret: string | null
     backendKeyId: string | null
+  }>
+  readonly withdrawals: Readonly<{
+    enabled: boolean
+  }>
+  readonly adminBff: Readonly<{
+    enabled: boolean
+    principals: Readonly<Record<string, Readonly<{ role: AdminRole; displayName: string | null }>>>
   }>
 }
 
@@ -81,6 +93,10 @@ export function loadConfig(
       enableFakeTestRoutes: env.enableFakeKycTestRoutes,
       publicApiBaseUrl: env.publicApiBaseUrl,
     }),
+    localPlayerFixtures: Object.freeze({
+      enabled: env.enableLocalPlayerFixtureRoutes,
+      secret: env.localPlayerFixtureSecret,
+    }),
     crypto: Object.freeze({
       fundingEnabled: env.cryptoFundingEnabled,
       provider: env.cryptoProvider,
@@ -102,6 +118,7 @@ export function loadConfig(
       fundingAttestationsEnabled: env.fundingAttestationDeliveryEnabled,
       financialBaseUrl: env.financialServiceBaseUrl,
       securityEvidenceEnabled: env.securityEvidenceDeliveryEnabled,
+      operationalSecurityEnabled: env.securityOperationalControlsEnabled,
       securityBaseUrl: env.securityServiceBaseUrl,
       financialHmacSecret: env.financialAuthHmacSecret,
       financialKeyId: env.financialAuthKeyId,
@@ -114,6 +131,12 @@ export function loadConfig(
       backendBaseUrl: env.backendServiceBaseUrl,
       backendHmacSecret: env.backendAuthHmacSecret,
       backendKeyId: env.backendAuthKeyId,
+    }),
+    withdrawals: Object.freeze({ enabled: env.playerWithdrawalsEnabled }),
+    adminBff: Object.freeze({
+      enabled: env.adminBffEnabled,
+      principals: Object.freeze(Object.fromEntries(Object.entries(env.adminPrincipals)
+        .map(([subject, principal]) => [subject, Object.freeze({ ...principal })]))),
     }),
   })
 }

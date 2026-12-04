@@ -8,6 +8,7 @@ const BACKEND_WAGER_PATH = '/internal/v1/player-wagers'
 
 export interface GameplayState {
   schemaVersion: 'nines-player-gameplay-state.v1'
+  playerId: string
   balance: {
     currency: 'NINES'
     scale: 6
@@ -32,6 +33,26 @@ export interface GameplayState {
     settledAt: string | null
     payoutMinor: string | null
   }>
+}
+
+const NON_NEGATIVE_MINOR = /^(0|[1-9][0-9]*)$/
+
+function parseGameplayState(value: unknown, expectedPlayerId: string): GameplayState {
+  if (!value || typeof value !== 'object') throw new Error('invalid gameplay response')
+  const state = value as Record<string, unknown>
+  const balance = state.balance as Record<string, unknown> | null
+  if (state.schemaVersion !== 'nines-player-gameplay-state.v1' ||
+      state.playerId !== expectedPlayerId || !balance || balance.currency !== 'NINES' ||
+      balance.scale !== 6 || typeof balance.availableMinor !== 'string' ||
+      typeof balance.lockedMinor !== 'string' || typeof balance.displayMinor !== 'string' ||
+      !NON_NEGATIVE_MINOR.test(balance.availableMinor) ||
+      !NON_NEGATIVE_MINOR.test(balance.lockedMinor) ||
+      !NON_NEGATIVE_MINOR.test(balance.displayMinor) ||
+      typeof balance.effectiveStatus !== 'string' || typeof balance.asOf !== 'string' ||
+      !Number.isFinite(Date.parse(balance.asOf)) || !Array.isArray(state.wagers)) {
+    throw new Error('invalid gameplay response')
+  }
+  return state as unknown as GameplayState
 }
 
 export interface PlayerWagerInput {
@@ -70,10 +91,17 @@ export class PlayerGameplayGateway {
       environment: options.environment, clock: options.clock })
   }
 
-  getState(playerId: string, raceRef: string | null): Promise<GameplayState> {
+  async getState(playerId: string, raceRef: string | null): Promise<GameplayState> {
     const body = { schemaVersion: 'nines-player-gameplay-query.v1', playerId, raceRef }
-    return this.post<GameplayState>(this.options.financial.baseUrl, FINANCIAL_STATE_PATH,
-      body, this.financialAuth)
+    const response = await this.post<unknown>(this.options.financial.baseUrl,
+      FINANCIAL_STATE_PATH, body, this.financialAuth)
+    try {
+      return parseGameplayState(response, playerId)
+    } catch (cause) {
+      throw new AppError({ status: 503, code: 'FINANCIAL_GAMEPLAY_RESPONSE_INVALID',
+        message: 'Financial returned an invalid gameplay response',
+        publicMessage: 'Gameplay services are temporarily unavailable', cause })
+    }
   }
 
   placeWager(input: PlayerWagerInput): Promise<unknown> {

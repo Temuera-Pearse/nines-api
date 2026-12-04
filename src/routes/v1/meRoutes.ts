@@ -6,9 +6,10 @@ import { requireRequestContext } from '../../shared/http/requestContext.js'
 import { createKycRouter, type KycRouteDependencies } from './kycRoutes.js'
 import { createCryptoFundingRouter, type CryptoFundingRouteDependencies } from './cryptoFundingRoutes.js'
 import { createGameplayRouter, type GameplayRouteDependencies } from './gameplayRoutes.js'
+import { createWithdrawalRouter, type WithdrawalRouteDependencies } from './withdrawalRoutes.js'
 
 export interface MeRouteDependencies extends KycRouteDependencies, CryptoFundingRouteDependencies,
-  GameplayRouteDependencies {
+  GameplayRouteDependencies, WithdrawalRouteDependencies {
   requireIdentity: RequestHandler
   getCurrentPlayer: GetCurrentPlayerService
 }
@@ -43,5 +44,6 @@ export function createV1Router(dependencies: MeRouteDependencies): Router {
   router.use(createKycRouter(dependencies))
   router.use(createCryptoFundingRouter(dependencies))
   router.use(createGameplayRouter(dependencies))
+  router.use(createWithdrawalRouter(dependencies))
   return router
 }

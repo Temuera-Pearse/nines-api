@@ -34,6 +34,7 @@ describe('runtime configuration', () => {
       fakeWebhookSecret: null,
       economicProcessingMode: 'legacy_usdc_to_nines_v1',
     })
+    expect(config.localPlayerFixtures).toEqual({ enabled: false, secret: null })
     expect(config.valuation).toEqual({
       provider: 'fake',
       maximumRateAgeSeconds: 3600,
@@ -101,6 +102,33 @@ describe('runtime configuration', () => {
         ENABLE_FAKE_KYC_TEST_ROUTES: 'true',
       }),
     ).toThrow(/cannot be enabled in production/)
+  })
+
+  it('fails closed for local player activation fixtures', () => {
+    expect(() => loadConfig({ ...valid,
+      ENABLE_LOCAL_PLAYER_FIXTURE_ROUTES: 'true' })).toThrow(/LOCAL_PLAYER_FIXTURE_SECRET/)
+    expect(() => loadConfig({ ...valid,
+      LOCAL_PLAYER_FIXTURE_SECRET: 'fixture-secret-that-is-long-enough' }))
+      .toThrow(/requires ENABLE_LOCAL_PLAYER_FIXTURE_ROUTES/)
+    expect(loadConfig({ ...valid, ENABLE_LOCAL_PLAYER_FIXTURE_ROUTES: 'true',
+      LOCAL_PLAYER_FIXTURE_SECRET: 'fixture-secret-that-is-long-enough' })
+      .localPlayerFixtures.enabled).toBe(true)
+    expect(() => loadConfig({ ...valid, NODE_ENV: 'production',
+      ENABLE_LOCAL_PLAYER_FIXTURE_ROUTES: 'true',
+      LOCAL_PLAYER_FIXTURE_SECRET: 'fixture-secret-that-is-long-enough' }))
+      .toThrow(/cannot be enabled in production/)
+  })
+
+  it('enables local withdrawals only with Financial authentication and rejects production', () => {
+    expect(() => loadConfig({ ...valid, PLAYER_WITHDRAWALS_ENABLED: 'true' }))
+      .toThrow(/FINANCIAL_SERVICE_BASE_URL/)
+    const enabled = loadConfig({ ...valid, PLAYER_WITHDRAWALS_ENABLED: 'true',
+      FINANCIAL_SERVICE_BASE_URL: 'http://127.0.0.1:3003',
+      FINANCIAL_AUTH_KEY_ID: 'p15-api-financial-v1',
+      FINANCIAL_AUTH_HMAC_SECRET: 'p15-api-financial-hmac-secret-at-least-32-chars' })
+    expect(enabled.withdrawals.enabled).toBe(true)
+    expect(() => loadConfig({ ...valid, NODE_ENV: 'production',
+      PLAYER_WITHDRAWALS_ENABLED: 'true' })).toThrow(/cannot be enabled in production/)
   })
 
   it('validates the public API origin used by hosted mock KYC', () => {

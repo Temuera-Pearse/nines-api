@@ -25,7 +25,9 @@ async function main(): Promise<void> {
   const config = loadConfig()
   if (!config.database.url) throw new Error('DATABASE_URL is required')
   const logger = createLogger(config.environment)
-  const pool = createDatabasePool(config.database.url)
+  const pool = createDatabasePool(config.database.url, (error) => {
+    logger.error({ event: 'database_pool_error', err: error })
+  })
   let server: Server | null = null
   const expiryWorker = createKycExpiryWorker(pool, logger)
   const cryptoExpiryWorker = createCryptoFundingExpiryWorker(pool, logger)

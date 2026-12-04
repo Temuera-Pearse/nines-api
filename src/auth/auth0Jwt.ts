@@ -137,6 +137,7 @@ function bearerToken(request: Request): string {
 export function requireAuth0Identity(
   verifyBearerToken: VerifyBearerToken,
   logger: AppLogger,
+  onFailure?: (input: { category: string; correlationId: string|null }) => Promise<void>,
 ) {
   return async function auth0JwtMiddleware(
     request: AuthenticatedRequest,
@@ -153,6 +154,13 @@ export function requireAuth0Identity(
         category: authError.code,
         correlationId: request.context?.correlationId,
       })
+      if (onFailure) {
+        try { await onFailure({ category: authError.code,
+          correlationId: request.context?.correlationId ?? null }) }
+        catch (reportingError) { logger.error({ event: 'security_event_persistence_failed',
+          category: 'authentication_failure', correlationId: request.context?.correlationId,
+          err: reportingError }) }
+      }
       next(authError)
     }
   }
